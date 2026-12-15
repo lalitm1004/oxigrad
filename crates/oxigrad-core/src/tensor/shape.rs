@@ -1,11 +1,22 @@
+//! Logical tensor dimensions.
+//!
+//! A [`Shape`] is an ordered list of dimension sizes along each axis. It
+//! caches the total element count, computed with checked multiplication so
+//! that overflow is reported as an error rather than silently wrapping.
+
 use super::TensorError;
 
+/// The dimensions of a tensor, together with the cached total element count.
 pub struct Shape {
     dims: Vec<usize>,
     num_elements: usize,
 }
 
 impl Shape {
+    /// Constructs a shape from a list of dimension sizes.
+    ///
+    /// The total element count is the product of the dimensions, computed with
+    /// checked multiplication. Returns an error on overflow.
     pub fn new(dims: impl Into<Vec<usize>>) -> Result<Self, TensorError> {
         let dims = dims.into();
         let num_elements = dims.iter().try_fold(1_usize, |acc, &dim| {
@@ -17,22 +28,27 @@ impl Shape {
         Ok(Self { dims, num_elements })
     }
 
+    /// Returns the dimension sizes along each axis.
     pub fn dims(&self) -> &[usize] {
         &self.dims
     }
 
+    /// Returns the number of dimensions.
     pub fn rank(&self) -> usize {
         self.dims.len()
     }
 
+    /// Returns the total number of elements (the product of the dimensions).
     pub fn num_elements(&self) -> usize {
         self.num_elements
     }
 
+    /// Returns `true` if this is a zero-dimensional (scalar) shape.
     pub fn is_scalar(&self) -> bool {
         self.dims.is_empty()
     }
 
+    /// Returns `true` if any dimension is zero (i.e. the tensor holds no elements).
     pub fn is_empty(&self) -> bool {
         self.dims.contains(&0)
     }

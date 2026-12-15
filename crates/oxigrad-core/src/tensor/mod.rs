@@ -1,9 +1,25 @@
+//! N-dimensional tensors with row-major (C-contiguous) storage.
+//!
+//! A [`Tensor`] owns its element storage and describes how to interpret it
+//! via a [`Shape`] (the logical dimensions) and a precomputed set of strides
+//! (the linear distance between adjacent elements along each axis).
+//!
+//! Storage is always contiguous, and strides are computed in row-major order:
+//! the last dimension varies fastest. Indexing is bounds-checked and returns a
+//! [`Result`] rather than panicking, so callers decide how to handle invalid
+//! access.
+
 mod error;
 mod shape;
 
 pub use error::TensorError;
 pub use shape::Shape;
 
+/// An n-dimensional array of elements of type `T`.
+///
+/// The element type is deliberately unconstrained: any type can be stored and
+/// indexed. Numeric operations are layered on top via trait bounds (see
+/// [`crate::dtype`]), so `Tensor` itself only manages storage and layout.
 pub struct Tensor<T> {
     data: Vec<T>,
     shape: Shape,
@@ -13,6 +29,10 @@ pub struct Tensor<T> {
 // TODO: expose unsafe unchecked variants for performance gain
 
 impl<T> Tensor<T> {
+    /// Constructs a tensor from flat, row-major data and a shape.
+    ///
+    /// Returns an error if the data length does not match the shape's element
+    /// count, or if stride computation overflows.
     pub fn new(data: impl Into<Vec<T>>, shape: impl Into<Shape>) -> Result<Self, TensorError> {
         let data = data.into();
         let shape = shape.into();
@@ -33,30 +53,41 @@ impl<T> Tensor<T> {
         })
     }
 
+    /// Returns the tensor's logical dimensions.
     pub fn shape(&self) -> &Shape {
         &self.shape
     }
 
+    /// Returns the row-major strides: the linear distance between adjacent
+    /// elements along each axis.
     pub fn strides(&self) -> &[usize] {
         &self.strides
     }
 
+    /// Returns the number of dimensions.
     pub fn rank(&self) -> usize {
         self.shape.rank()
     }
 
+    /// Returns the total number of elements.
     pub fn num_elements(&self) -> usize {
         self.data.len()
     }
 
+    /// Returns the underlying flat storage as an immutable slice.
     pub fn data(&self) -> &[T] {
         &self.data
     }
 
+    /// Returns the underlying flat storage as a mutable slice.
     pub fn data_mut(&mut self) -> &mut [T] {
         &mut self.data
     }
 
+    /// Computes the flat storage offset for a multi-dimensional index.
+    ///
+    /// Returns an error if the index rank does not match the tensor's rank, or
+    /// if any index is out of bounds for its dimension.
     pub fn offset(&self, indices: &[usize]) -> Result<usize, TensorError> {
         if indices.len() != self.rank() {
             return Err(TensorError::InvalidIndexRank {
@@ -94,6 +125,7 @@ impl<T> Tensor<T> {
         Ok(offset)
     }
 
+    /// Returns a reference to the element at the given multi-dimensional index.
     pub fn get(&self, indices: &[usize]) -> Result<&T, TensorError> {
         let offset = self.offset(indices)?;
 
@@ -105,6 +137,7 @@ impl<T> Tensor<T> {
             })
     }
 
+    /// Returns a mutable reference to the element at the given multi-dimensional index.
     pub fn get_mut(&mut self, indices: &[usize]) -> Result<&mut T, TensorError> {
         let offset = self.offset(indices)?;
 
@@ -116,6 +149,8 @@ impl<T> Tensor<T> {
     }
 }
 
+/// Computes row-major strides for a shape: the last dimension strides by 1,
+/// and each earlier dimension strides by the product of the following ones.
 fn calculate_strides(shape: &Shape) -> Result<Vec<usize>, TensorError> {
     let dims = shape.dims();
     let n = dims.len();
