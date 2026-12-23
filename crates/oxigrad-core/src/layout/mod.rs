@@ -71,6 +71,59 @@ impl Layout {
         self.shape.size()
     }
 
+    /// Computes the buffer offset of the element at `indices`.
+    ///
+    /// `indices` must have one entry per axis, in the same order as
+    /// [`Shape::dims`]. Returns [`LayoutError::BadIndexRank`] if the length
+    /// differs, or [`LayoutError::IndexOutOfBounds`] if an index is not less
+    /// than its axis's size.
+    pub fn offset_of(&self, indices: &[usize]) -> LayoutResult<usize> {
+        let rank = self.rank();
+        if indices.len() != rank {
+            return Err(LayoutError::BadIndexRank {
+                expected: rank,
+                actual: indices.len(),
+            });
+        }
+
+        let dims = self.shape.dims();
+        let mut off = self.offset;
+        for (axis, (&idx, &dim)) in indices.iter().zip(dims).enumerate() {
+            if idx >= dim {
+                return Err(LayoutError::IndexOutOfBounds {
+                    axis,
+                    index: idx,
+                    size: dim,
+                });
+            }
+            // `idx < dim` and strides are bounded by the checked shape size,
+            // so no overflow is possible here.
+            off += idx * self.strides[axis];
+        }
+        Ok(off)
+    }
+
+    /// Yields the buffer offset of every logical element, in row-major order.
+    ///
+    /// The `i`-th yielded offset belongs to the element whose row-major linear
+    /// index is `i`, so for a contiguous layout this is exactly `0..size`. The
+    /// iterator borrows `self` and yields `self.size()` offsets.
+    pub fn offsets(&self) -> impl Iterator<Item = usize> + '_ {
+        let dims = self.shape.dims();
+        let n = self.shape.size();
+
+        (0..n).map(move |mut i| {
+            let mut off = self.offset;
+            for axis in (0..dims.len()).rev() {
+                let dim = dims[axis];
+                let idx = if dim == 0 { 0 } else { i % dim };
+                off += idx * self.strides[axis];
+                i /= dim.max(1);
+            }
+            off
+        })
+    }
+
     /// Whether this is the canonical row-major layout at offset 0.
     ///
     /// True only when `offset == 0` and the strides are exactly the row-major
