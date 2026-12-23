@@ -1,6 +1,6 @@
 //! Tests for the [`Integer`] trait and its signed/unsigned marker split.
 
-use crate::dtype::traits::{Integer, Signed, SignedInteger, UnsignedInteger};
+use crate::dtype::traits::{Integer, Numeric, Signed, SignedInteger, UnsignedInteger};
 
 #[test]
 fn bounds_and_bits() {
@@ -71,6 +71,15 @@ fn signed_unsigned_split() {
     // Floats are Signed but not Integer.
     assert_signed::<f32>();
     assert_signed::<f64>();
+}
+
+#[test]
+fn numeric_min_max_clamp() {
+    assert_eq!(<i32 as Numeric>::min(1, 3), 1);
+    assert_eq!(<i32 as Numeric>::max(1, 3), 3);
+    assert_eq!(<i32 as Numeric>::clamp(10, 0, 7), 7);
+    assert_eq!(<i32 as Numeric>::clamp(-1, 0, 7), 0);
+    assert_eq!(<u8 as Numeric>::max(200, 255), 255);
 }
 
 mod prop {

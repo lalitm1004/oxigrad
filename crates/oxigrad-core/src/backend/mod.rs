@@ -1,0 +1,19 @@
+//! Backend abstraction: the traits that decouple tensor operations from the
+//! hardware that runs them.
+//!
+//! A *backend* is a zero-sized marker type (for example [`Cpu`](crate::backend::cpu::Cpu))
+//! that implements the backend traits once per element tier it supports. A GPU
+//! backend might implement [`FloatOps`] only for `f32` and nothing for `i64`,
+//! while the CPU reference backend implements every tier for every element
+//! type.
+
+pub mod cpu;
+pub mod traits;
+
+pub use traits::{
+    Backend, CastOps, EqOps, FloatOps, FloatPredicateOps, IntegerOps, NumericOps, OrdOps,
+    SelectOps, SignedOps,
+};
+
+#[cfg(test)]
+mod tests;

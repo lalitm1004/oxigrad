@@ -102,6 +102,20 @@ pub trait Numeric:
     fn is_zero(self) -> bool {
         self == Self::ZERO
     }
+
+    /// The smaller of `self` and `rhs`.
+    ///
+    /// For floats this is IEEE `minNum` (ignores `NaN`); for integers it is
+    /// the total order.
+    fn min(self, rhs: Self) -> Self;
+
+    /// The larger of `self` and `rhs`. See [`Numeric::min`] for `NaN`
+    /// semantics.
+    fn max(self, rhs: Self) -> Self;
+
+    /// Clamps `self` to `[lo, hi]`. Panics if `lo > hi` (and, for floats, if
+    /// either bound is `NaN`), matching `std`.
+    fn clamp(self, lo: Self, hi: Self) -> Self;
 }
 
 /// Cross-cutting tier for types that can be negative: signed integers and
@@ -205,11 +219,39 @@ pub trait Float: Signed {
 
     fn round(self) -> Self;
 
-    fn min(self, rhs: Self) -> Self;
+    fn tanh(self) -> Self;
 
-    fn max(self, rhs: Self) -> Self;
+    fn sinh(self) -> Self;
 
-    fn clamp(self, lo: Self, hi: Self) -> Self;
+    fn cosh(self) -> Self;
+
+    fn sin(self) -> Self;
+
+    fn cos(self) -> Self;
+
+    fn tan(self) -> Self;
+
+    fn log2(self) -> Self;
+
+    fn log10(self) -> Self;
+
+    fn exp2(self) -> Self;
+
+    fn recip(self) -> Self;
+
+    fn ln_1p(self) -> Self;
+
+    fn exp_m1(self) -> Self;
+
+    /// `1 / sqrt(self)`, a common normalization step.
+    fn rsqrt(self) -> Self {
+        Self::ONE / self.sqrt()
+    }
+
+    /// The logistic sigmoid `1 / (1 + exp(-self))`.
+    fn sigmoid(self) -> Self {
+        Self::ONE / (Self::ONE + (-self).exp())
+    }
 
     /// `true` unless `self` is infinite or NaN.
     fn is_finite(self) -> bool;

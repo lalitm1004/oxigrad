@@ -62,15 +62,48 @@ macro_rules! impl_boolean {
     };
 }
 
-/// Implements [`Numeric`] for every integer and float primitive. Only the two
-/// identities are declared; the arithmetic operators and `PartialOrd` are
-/// supertrait bounds already provided by `std`.
-macro_rules! impl_numeric {
+/// Implements [`Numeric`] for integer primitives: the identities plus
+/// `min`/`max`/`clamp` via their total order ([`Ord`]).
+macro_rules! impl_numeric_int {
     ($($ty:ty),* $(,)?) => {
         $(
             impl Numeric for $ty {
                 const ZERO: Self = 0 as Self;
                 const ONE: Self = 1 as Self;
+
+                fn min(self, rhs: Self) -> Self {
+                    std::cmp::Ord::min(self, rhs)
+                }
+                fn max(self, rhs: Self) -> Self {
+                    std::cmp::Ord::max(self, rhs)
+                }
+                fn clamp(self, lo: Self, hi: Self) -> Self {
+                    std::cmp::Ord::clamp(self, lo, hi)
+                }
+            }
+        )*
+    };
+}
+
+/// Implements [`Numeric`] for float primitives: the identities plus
+/// `min`/`max`/`clamp` via their inherent methods, which follow IEEE
+/// `minNum`/`maxNum` (ignoring `NaN`).
+macro_rules! impl_numeric_float {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl Numeric for $ty {
+                const ZERO: Self = 0 as Self;
+                const ONE: Self = 1 as Self;
+
+                fn min(self, rhs: Self) -> Self {
+                    self.min(rhs)
+                }
+                fn max(self, rhs: Self) -> Self {
+                    self.max(rhs)
+                }
+                fn clamp(self, lo: Self, hi: Self) -> Self {
+                    self.clamp(lo, hi)
+                }
             }
         )*
     };
@@ -202,14 +235,41 @@ macro_rules! impl_float {
                 fn round(self) -> Self {
                     self.round()
                 }
-                fn min(self, rhs: Self) -> Self {
-                    self.min(rhs)
+                fn tanh(self) -> Self {
+                    self.tanh()
                 }
-                fn max(self, rhs: Self) -> Self {
-                    self.max(rhs)
+                fn sinh(self) -> Self {
+                    self.sinh()
                 }
-                fn clamp(self, lo: Self, hi: Self) -> Self {
-                    self.clamp(lo, hi)
+                fn cosh(self) -> Self {
+                    self.cosh()
+                }
+                fn sin(self) -> Self {
+                    self.sin()
+                }
+                fn cos(self) -> Self {
+                    self.cos()
+                }
+                fn tan(self) -> Self {
+                    self.tan()
+                }
+                fn log2(self) -> Self {
+                    self.log2()
+                }
+                fn log10(self) -> Self {
+                    self.log10()
+                }
+                fn exp2(self) -> Self {
+                    self.exp2()
+                }
+                fn recip(self) -> Self {
+                    self.recip()
+                }
+                fn ln_1p(self) -> Self {
+                    self.ln_1p()
+                }
+                fn exp_m1(self) -> Self {
+                    self.exp_m1()
                 }
                 fn is_finite(self) -> bool {
                     self.is_finite()
@@ -287,11 +347,8 @@ impl_element! {
 
 impl_boolean! { bool }
 
-impl_numeric! {
-    i8, i16, i32, i64,
-    u8, u16, u32, u64,
-    f32, f64,
-}
+impl_numeric_int! { i8, i16, i32, i64, u8, u16, u32, u64 }
+impl_numeric_float! { f32, f64 }
 
 impl_signed! {
     i8, i16, i32, i64,

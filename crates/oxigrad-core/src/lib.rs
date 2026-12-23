@@ -12,5 +12,6 @@
 // future; the name is intentional, so opt out of the forward-compat lint.
 #![allow(unstable_name_collisions)]
 
+pub mod backend;
 pub mod dtype;
 pub mod layout;
