@@ -274,6 +274,107 @@ fn reshape_same_shape_is_noop() {
     assert_eq!(r.strides(), l.strides());
 }
 
+#[test]
+fn offset_of_row_major() {
+    let l = layout(&[2, 3]);
+    assert_eq!(l.offset_of(&[0, 0]).unwrap(), 0);
+    assert_eq!(l.offset_of(&[0, 2]).unwrap(), 2);
+    assert_eq!(l.offset_of(&[1, 0]).unwrap(), 3);
+    assert_eq!(l.offset_of(&[1, 2]).unwrap(), 5);
+}
+
+#[test]
+fn offset_of_scalar() {
+    assert_eq!(layout(&[]).offset_of(&[]).unwrap(), 0);
+}
+
+#[test]
+fn offset_of_transposed() {
+    // shape [3, 2], strides [1, 3]
+    let l = layout(&[2, 3]).transpose(0, 1).unwrap();
+    assert_eq!(l.offset_of(&[1, 0]).unwrap(), 1);
+    assert_eq!(l.offset_of(&[0, 1]).unwrap(), 3);
+}
+
+#[test]
+fn offset_of_respects_offset() {
+    let l = layout(&[5]).narrow(0, 2, 3).unwrap(); // offset 2
+    assert_eq!(l.offset_of(&[0]).unwrap(), 2);
+    assert_eq!(l.offset_of(&[2]).unwrap(), 4);
+}
+
+#[test]
+fn offset_of_bad_rank() {
+    assert_eq!(
+        layout(&[2, 3]).offset_of(&[1]).unwrap_err(),
+        LayoutError::BadIndexRank {
+            expected: 2,
+            actual: 1,
+        }
+    );
+    assert_eq!(
+        layout(&[2, 3]).offset_of(&[1, 2, 3]).unwrap_err(),
+        LayoutError::BadIndexRank {
+            expected: 2,
+            actual: 3,
+        }
+    );
+}
+
+#[test]
+fn offset_of_index_out_of_bounds() {
+    assert_eq!(
+        layout(&[2, 3]).offset_of(&[2, 0]).unwrap_err(),
+        LayoutError::IndexOutOfBounds {
+            axis: 0,
+            index: 2,
+            size: 2,
+        }
+    );
+    assert_eq!(
+        layout(&[2, 3]).offset_of(&[0, 3]).unwrap_err(),
+        LayoutError::IndexOutOfBounds {
+            axis: 1,
+            index: 3,
+            size: 3,
+        }
+    );
+}
+
+#[test]
+fn offsets_row_major() {
+    assert_eq!(
+        layout(&[2, 3]).offsets().collect::<Vec<_>>(),
+        vec![0, 1, 2, 3, 4, 5]
+    );
+}
+
+#[test]
+fn offsets_transposed() {
+    // shape [3, 2], strides [1, 3]: the innermost axis advances by 3.
+    let l = layout(&[2, 3]).transpose(0, 1).unwrap();
+    assert_eq!(l.offsets().collect::<Vec<_>>(), vec![0, 3, 1, 4, 2, 5]);
+}
+
+#[test]
+fn offsets_scalar_and_empty() {
+    assert_eq!(layout(&[]).offsets().collect::<Vec<_>>(), vec![0]);
+    assert_eq!(
+        layout(&[0]).offsets().collect::<Vec<_>>(),
+        Vec::<usize>::new()
+    );
+    assert_eq!(
+        layout(&[3, 0]).offsets().collect::<Vec<_>>(),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn offsets_respects_offset() {
+    let l = layout(&[5]).narrow(0, 2, 3).unwrap(); // offset 2
+    assert_eq!(l.offsets().collect::<Vec<_>>(), vec![2, 3, 4]);
+}
+
 mod prop {
     use super::*;
     use proptest::collection::vec;
@@ -297,6 +398,13 @@ mod prop {
             let back = flat.reshape(dims).unwrap();
             prop_assert_eq!(back.shape(), l.shape());
             prop_assert_eq!(back.strides(), l.strides());
+        }
+
+        #[test]
+        fn offsets_of_contiguous_is_linear(dims in vec(0usize..8, 0..4)) {
+            let l = Layout::contiguous(Shape::new(dims).unwrap()).unwrap();
+            let expected: Vec<usize> = (0..l.size()).collect();
+            prop_assert_eq!(l.offsets().collect::<Vec<_>>(), expected);
         }
     }
 }

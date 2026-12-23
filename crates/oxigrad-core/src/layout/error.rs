@@ -44,6 +44,18 @@ pub enum LayoutError {
     /// A [`reshape`](super::Layout::reshape) changed the total element count.
     #[error("cannot reshape from {from} to {to} elements")]
     ReshapeSizeMismatch { from: usize, to: usize },
+
+    /// An index tuple had the wrong length for the layout's rank.
+    #[error("index rank {actual} does not match expected rank {expected}")]
+    BadIndexRank { expected: usize, actual: usize },
+
+    /// An index was out of bounds for its axis.
+    #[error("index {index} out of bounds for axis {axis} of size {size}")]
+    IndexOutOfBounds {
+        axis: usize,
+        index: usize,
+        size: usize,
+    },
 }
 
 /// Convenience alias for [`Result`]s carrying a [`LayoutError`].
