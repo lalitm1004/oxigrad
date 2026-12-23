@@ -116,6 +116,13 @@ pub trait Numeric:
     /// Clamps `self` to `[lo, hi]`. Panics if `lo > hi` (and, for floats, if
     /// either bound is `NaN`), matching `std`.
     fn clamp(self, lo: Self, hi: Self) -> Self;
+
+    /// Converts a host `usize` count into `Self`.
+    ///
+    /// Used to turn element counts into element values (for example the divisor
+    /// of a mean). For floats this is exact for counts up to 2^24 (`f32`) or
+    /// 2^53 (`f64`); for integers it truncates like `as`.
+    fn from_usize(n: usize) -> Self;
 }
 
 /// Cross-cutting tier for types that can be negative: signed integers and

@@ -18,3 +18,11 @@ fn is_zero() {
     assert!(<f32 as Numeric>::is_zero(0.0));
     assert!(!<f32 as Numeric>::is_zero(1.0));
 }
+
+#[test]
+fn from_usize() {
+    assert_eq!(<i32 as Numeric>::from_usize(42), 42);
+    assert_eq!(<u8 as Numeric>::from_usize(255), 255);
+    assert_eq!(<f64 as Numeric>::from_usize(7), 7.0);
+    assert_eq!(<f32 as Numeric>::from_usize(0), 0.0);
+}
