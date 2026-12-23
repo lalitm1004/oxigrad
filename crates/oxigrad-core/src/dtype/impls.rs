@@ -80,6 +80,9 @@ macro_rules! impl_numeric_int {
                 fn clamp(self, lo: Self, hi: Self) -> Self {
                     std::cmp::Ord::clamp(self, lo, hi)
                 }
+                fn from_usize(n: usize) -> Self {
+                    n as Self
+                }
             }
         )*
     };
@@ -103,6 +106,9 @@ macro_rules! impl_numeric_float {
                 }
                 fn clamp(self, lo: Self, hi: Self) -> Self {
                     self.clamp(lo, hi)
+                }
+                fn from_usize(n: usize) -> Self {
+                    n as Self
                 }
             }
         )*
