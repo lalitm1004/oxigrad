@@ -40,33 +40,33 @@ fn exp_approximates_e() {
 
 #[test]
 fn min_max_clamp() {
-    assert_eq!(<f64 as Float>::min(1.0, 2.0), 1.0);
-    assert_eq!(<f64 as Float>::max(1.0, 2.0), 2.0);
+    assert_eq!(<f64 as Numeric>::min(1.0, 2.0), 1.0);
+    assert_eq!(<f64 as Numeric>::max(1.0, 2.0), 2.0);
 
-    assert_eq!(<f64 as Float>::clamp(5.0, 0.0, 1.0), 1.0);
-    assert_eq!(<f64 as Float>::clamp(0.5, 0.0, 1.0), 0.5);
-    assert_eq!(<f64 as Float>::clamp(-1.0, 0.0, 1.0), 0.0);
+    assert_eq!(<f64 as Numeric>::clamp(5.0, 0.0, 1.0), 1.0);
+    assert_eq!(<f64 as Numeric>::clamp(0.5, 0.0, 1.0), 0.5);
+    assert_eq!(<f64 as Numeric>::clamp(-1.0, 0.0, 1.0), 0.0);
 }
 
 #[test]
 fn min_max_ignore_nan() {
     let nan = f64::NAN;
-    assert_eq!(<f64 as Float>::min(nan, 1.0), 1.0);
-    assert_eq!(<f64 as Float>::max(nan, 1.0), 1.0);
+    assert_eq!(<f64 as Numeric>::min(nan, 1.0), 1.0);
+    assert_eq!(<f64 as Numeric>::max(nan, 1.0), 1.0);
     // Only when both operands are NaN does NaN come back out.
-    assert!(Float::is_nan(<f64 as Float>::min(nan, nan)));
+    assert!(Float::is_nan(<f64 as Numeric>::min(nan, nan)));
 }
 
 #[test]
 fn clamp_nan_semantics() {
     // A NaN value passes through unchanged.
-    assert!(Float::is_nan(<f64 as Float>::clamp(f64::NAN, 0.0, 1.0)));
+    assert!(Float::is_nan(<f64 as Numeric>::clamp(f64::NAN, 0.0, 1.0)));
 }
 
 #[test]
 #[should_panic]
 fn clamp_panics_on_nan_bound() {
-    let _ = <f64 as Float>::clamp(0.5, f64::NAN, 1.0);
+    let _ = <f64 as Numeric>::clamp(0.5, f64::NAN, 1.0);
 }
 
 #[test]
@@ -77,6 +77,30 @@ fn finite_and_nan() {
 
     assert!(Float::is_nan(<f64 as Float>::NAN));
     assert!(!Float::is_nan(<f64 as Numeric>::ONE));
+}
+
+#[test]
+fn math_extras() {
+    assert_eq!(<f64 as Float>::tanh(0.0), 0.0);
+    assert_eq!(<f64 as Float>::sinh(0.0), 0.0);
+    assert_eq!(<f64 as Float>::cosh(0.0), 1.0);
+    assert_eq!(<f64 as Float>::sin(0.0), 0.0);
+    assert_eq!(<f64 as Float>::cos(0.0), 1.0);
+    assert_eq!(<f64 as Float>::tan(0.0), 0.0);
+    assert_eq!(<f64 as Float>::log2(8.0), 3.0);
+    assert_eq!(<f64 as Float>::log10(1000.0), 3.0);
+    assert_eq!(<f64 as Float>::exp2(3.0), 8.0);
+    assert_eq!(<f64 as Float>::recip(4.0), 0.25);
+    assert_eq!(<f64 as Float>::ln_1p(0.0), 0.0);
+    assert_eq!(<f64 as Float>::exp_m1(0.0), 0.0);
+}
+
+#[test]
+fn rsqrt_sigmoid() {
+    assert_eq!(<f64 as Float>::rsqrt(4.0), 0.5);
+    assert_eq!(<f64 as Float>::sigmoid(0.0), 0.5);
+    assert_eq!(<f64 as Float>::sigmoid(f64::NEG_INFINITY), 0.0);
+    assert_eq!(<f64 as Float>::sigmoid(f64::INFINITY), 1.0);
 }
 
 mod prop {
@@ -94,8 +118,8 @@ mod prop {
     proptest! {
         #[test]
         fn ops_match_std(a in any::<f64>(), b in any::<f64>()) {
-            assert_float_eq(<f64 as Float>::min(a, b), a.min(b));
-            assert_float_eq(<f64 as Float>::max(a, b), a.max(b));
+            assert_float_eq(<f64 as Numeric>::min(a, b), a.min(b));
+            assert_float_eq(<f64 as Numeric>::max(a, b), a.max(b));
             assert_float_eq(<f64 as Signed>::abs(a), a.abs());
             assert_float_eq(<f64 as Float>::floor(a), a.floor());
             assert_float_eq(<f64 as Float>::ceil(a), a.ceil());
