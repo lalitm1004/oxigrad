@@ -1,10 +1,13 @@
 //! The CPU reference backend.
 //!
 //! [`Cpu`] stores everything in ordinary `Vec`s and runs every operation in
-//! plain single-threaded Rust. It is the reference implementation against
-//! which other backends (and, later, a rayon-based parallel CPU backend) are
-//! checked, and the fallback for whatever a hardware backend does not
-//! implement.
+//! parallel via `rayon`. Elementwise ops take a contiguous fast path (simple
+//! per-element loops the compiler auto-vectorizes) and a gather path for
+//! arbitrary views. It is the reference implementation against which other
+//! backends are checked, and the fallback for whatever a hardware backend does
+//! not implement.
+
+use rayon::prelude::*;
 
 use crate::{
     backend::traits::{
@@ -39,29 +42,50 @@ impl<T: Element> Backend<T> for Cpu {
     }
 
     fn compact(storage: &Self::Storage, layout: &Layout) -> Self::Storage {
-        layout.offsets().map(|i| storage[i]).collect()
+        if layout.is_contiguous() {
+            storage.clone()
+        } else {
+            let offsets: Vec<usize> = layout.offsets().collect();
+            offsets.into_par_iter().map(|i| storage[i]).collect()
+        }
     }
 }
 
-/// Maps a unary function over `a`, reading it in the row-major order of `al`.
-fn map<T: Element, U>(a: &[T], al: &Layout, func: impl Fn(T) -> U) -> Vec<U> {
-    al.offsets().map(|i| func(a[i])).collect()
+/// Maps a unary function over `a` in the row-major order of `al`.
+///
+/// A contiguous layout takes a flat fast path (a simple per-element loop the
+/// compiler auto-vectorizes); other views gather through the layout's offsets.
+/// Both paths run in parallel via `rayon`.
+fn map<T: Element, U: Send>(a: &[T], al: &Layout, func: impl Fn(T) -> U + Sync) -> Vec<U> {
+    if al.is_contiguous() {
+        a.par_iter().map(|&x| func(x)).collect()
+    } else {
+        let offsets: Vec<usize> = al.offsets().collect();
+        offsets.into_par_iter().map(|i| func(a[i])).collect()
+    }
 }
 
-/// Maps a binary function over `a` and `b`, reading both in the (shared)
-/// row-major order of their layouts.
-fn zip_map<T: Element, U>(
+/// Maps a binary function over `a` and `b` in the (shared) row-major order of
+/// their layouts. See [`map`] for the fast path and parallelism notes.
+fn zip_map<T: Element, U: Send>(
     a: &[T],
     a_layout: &Layout,
     b: &[T],
     b_layout: &Layout,
-    func: impl Fn(T, T) -> U,
+    func: impl Fn(T, T) -> U + Sync,
 ) -> Vec<U> {
-    a_layout
-        .offsets()
-        .zip(b_layout.offsets())
-        .map(|(i, j)| func(a[i], b[j]))
-        .collect()
+    if a_layout.is_contiguous() && b_layout.is_contiguous() {
+        a.par_iter()
+            .zip(b.par_iter())
+            .map(|(&x, &y)| func(x, y))
+            .collect()
+    } else {
+        let offsets: Vec<(usize, usize)> = a_layout.offsets().zip(b_layout.offsets()).collect();
+        offsets
+            .into_par_iter()
+            .map(|(i, j)| func(a[i], b[j]))
+            .collect()
+    }
 }
 
 /// Decomposes a row-major linear index into a multi-index over `dims`.
@@ -77,16 +101,25 @@ fn unflatten(mut idx: usize, dims: &[usize]) -> Vec<usize> {
 
 /// Reduces `a` along `axes` by folding `combine` over the reduced axes, seeded
 /// with `identity`. Returns the flat row-major result with those axes removed.
+///
+/// Parallelized with `rayon`: each worker folds into its own partial result
+/// and the partials are combined, so the floating-point reduction order is not
+/// guaranteed to match a sequential one.
 fn reduce<T: Element>(
     a: &[T],
     al: &Layout,
     axes: &[usize],
     identity: T,
-    combine: impl Fn(T, T) -> T,
+    combine: impl Fn(T, T) -> T + Sync,
 ) -> Vec<T> {
     let dims = al.shape().dims();
     let rank = dims.len();
     let is_reduced: Vec<bool> = (0..rank).map(|ax| axes.contains(&ax)).collect();
+
+    // Reducing nothing is a row-major copy.
+    if axes.is_empty() {
+        return map(a, al, |x| x);
+    }
 
     let out_dims: Vec<usize> = dims
         .iter()
@@ -99,31 +132,45 @@ fn reduce<T: Element>(
     for i in (0..out_dims.len().saturating_sub(1)).rev() {
         out_strides[i] = out_strides[i + 1] * out_dims[i + 1];
     }
+    let out_size: usize = out_dims.iter().product();
 
-    let mut out = vec![identity; out_dims.iter().product()];
-
-    for (linear, offset) in al.offsets().enumerate() {
-        let coords = unflatten(linear, dims);
-        let mut bucket = 0usize;
-        let mut oi = 0usize;
-        for ax in 0..rank {
-            if !is_reduced[ax] {
-                bucket += coords[ax] * out_strides[oi];
-                oi += 1;
-            }
-        }
-        out[bucket] = combine(out[bucket], a[offset]);
+    // Row-major strides of the input, used to decompose a linear index into
+    // coordinates without allocating a temporary multi-index per element.
+    let mut in_strides = vec![1usize; rank];
+    for i in (0..rank).rev().skip(1) {
+        in_strides[i] = in_strides[i + 1] * dims[i + 1];
     }
-    out
-}
 
-/// Builds the value `n` as an element `T` by counting from zero.
-fn count_as<T: Numeric>(n: usize) -> T {
-    let mut v = T::ZERO;
-    for _ in 0..n {
-        v += T::ONE;
-    }
-    v
+    let offsets: Vec<usize> = al.offsets().collect();
+
+    offsets
+        .par_iter()
+        .enumerate()
+        .fold(
+            || vec![identity; out_size],
+            |mut acc, (linear, &offset)| {
+                let mut bucket = 0usize;
+                let mut oi = 0usize;
+                for ax in 0..rank {
+                    if !is_reduced[ax] {
+                        let coord = (linear / in_strides[ax]) % dims[ax];
+                        bucket += coord * out_strides[oi];
+                        oi += 1;
+                    }
+                }
+                acc[bucket] = combine(acc[bucket], a[offset]);
+                acc
+            },
+        )
+        .reduce(
+            || vec![identity; out_size],
+            |mut left, right| {
+                for (l, r) in left.iter_mut().zip(right) {
+                    *l = combine(*l, r);
+                }
+                left
+            },
+        )
 }
 
 impl<T: Numeric> NumericOps<T> for Cpu {
@@ -194,11 +241,40 @@ impl<T: Numeric> NumericOps<T> for Cpu {
         let batch = batch_dims.iter().product::<usize>();
 
         let mut out = vec![T::ZERO; batch * m * n];
+        if out.is_empty() {
+            return out;
+        }
 
-        for bi in 0..batch {
-            let prefix = unflatten(bi, batch_dims);
-            for i in 0..m {
-                for j in 0..n {
+        if al.is_contiguous() && bl.is_contiguous() {
+            // Fast path: both operands are row-major, so index flat slices
+            // directly. The inner dot product is a simple loop the compiler
+            // auto-vectorizes, and batches run in parallel.
+            out.par_chunks_mut(m * n)
+                .enumerate()
+                .for_each(|(bi, chunk)| {
+                    let a_base = bi * m * k;
+                    let b_base = bi * k * n;
+                    for i in 0..m {
+                        for j in 0..n {
+                            let mut acc = T::ZERO;
+                            for p in 0..k {
+                                acc += a[a_base + i * k + p] * b[b_base + p * n + j];
+                            }
+                            chunk[i * n + j] = acc;
+                        }
+                    }
+                });
+            out
+        } else {
+            // General path: gather through each operand's offsets, in parallel.
+            (0..batch * m * n)
+                .into_par_iter()
+                .map(|idx| {
+                    let bi = idx / (m * n);
+                    let rem = idx % (m * n);
+                    let i = rem / n;
+                    let j = rem % n;
+                    let prefix = unflatten(bi, batch_dims);
                     let mut acc = T::ZERO;
                     for p in 0..k {
                         let a_idx: Vec<usize> = prefix.iter().copied().chain([i, p]).collect();
@@ -206,11 +282,10 @@ impl<T: Numeric> NumericOps<T> for Cpu {
                         acc += a[al.offset_of(&a_idx).expect("valid a index")]
                             * b[bl.offset_of(&b_idx).expect("valid b index")];
                     }
-                    out[(bi * m + i) * n + j] = acc;
-                }
-            }
+                    acc
+                })
+                .collect()
         }
-        out
     }
 }
 
@@ -343,8 +418,8 @@ impl<T: Float> FloatOps<T> for Cpu {
         let dims = al.shape().dims();
         let count: usize = axes.iter().map(|&ax| dims[ax]).product();
         let sum = reduce(a, al, axes, T::ZERO, |x, y| x + y);
-        let count_t = count_as(count);
-        sum.into_iter().map(|x| x / count_t).collect()
+        let count_t = T::from_usize(count);
+        sum.into_par_iter().map(|x| x / count_t).collect()
     }
 }
 
@@ -434,11 +509,23 @@ impl<T: Element> SelectOps<T> for Cpu {
         b: &<Self as Backend<T>>::Storage,
         bl: &Layout,
     ) -> <Self as Backend<T>>::Storage {
-        cond_l
-            .offsets()
-            .zip(al.offsets())
-            .zip(bl.offsets())
-            .map(|((ci, ai), bi)| if cond[ci] { a[ai] } else { b[bi] })
-            .collect()
+        if cond_l.is_contiguous() && al.is_contiguous() && bl.is_contiguous() {
+            cond.par_iter()
+                .zip(a.par_iter())
+                .zip(b.par_iter())
+                .map(|((&c, &x), &y)| if c { x } else { y })
+                .collect()
+        } else {
+            let offsets: Vec<(usize, usize, usize)> = cond_l
+                .offsets()
+                .zip(al.offsets())
+                .zip(bl.offsets())
+                .map(|((ci, ai), bi)| (ci, ai, bi))
+                .collect();
+            offsets
+                .into_par_iter()
+                .map(|(ci, ai, bi)| if cond[ci] { a[ai] } else { b[bi] })
+                .collect()
+        }
     }
 }
