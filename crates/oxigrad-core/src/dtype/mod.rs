@@ -2,7 +2,7 @@
 //!
 //! Unlike the compile-time [`Element`](traits::Element) trait hierarchy,
 //! [`DType`] is a value that can be stored, compared, printed, and dispatched
-//! on at runtime - the analogue of `torch.dtype`. Every [`Element`] impl
+//! on at runtime - the analogue of `torch.dtype`. Every [`Element`](traits::Element) impl
 //! carries its corresponding `DType` as an associated constant, so the two
 //! stay in sync by construction.
 
