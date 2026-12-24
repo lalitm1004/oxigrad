@@ -1,12 +1,16 @@
 //! Core runtime types for oxigrad.
 //!
 //! This crate is the foundation for oxigrad's tensor and autograd layers. It
-//! provides two building blocks:
+//! provides the building blocks:
 //!
 //! - [`dtype`]: the compile-time and runtime representations of the scalar
 //!   types a tensor can hold, plus a handrolled cast matrix between them.
 //! - [`layout`]: the [`layout::Layout`] view descriptor that maps a tensor's
 //!   logical elements onto a flat buffer via a shape, strides, and an offset.
+//! - [`backend`]: the traits decoupling tensor operations from the hardware
+//!   that runs them, plus the parallel [`backend::cpu::Cpu`] reference backend.
+//! - [`tensor`]: the [`tensor::Tensor`] type that ties a layout to a backend
+//!   buffer.
 
 // `Cast::cast` collides with a method name that may be added to std in the
 // future; the name is intentional, so opt out of the forward-compat lint.
@@ -15,3 +19,4 @@
 pub mod backend;
 pub mod dtype;
 pub mod layout;
+pub mod tensor;

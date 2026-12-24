@@ -11,18 +11,22 @@ use rayon::prelude::*;
 
 use crate::{
     backend::traits::{
-        Backend, CastOps, EqOps, FloatOps, FloatPredicateOps, IntegerOps, NumericOps, OrdOps,
-        SelectOps, SignedOps,
+        Backend, BackendDevice, CastOps, EqOps, FloatOps, FloatPredicateOps, IntegerOps,
+        NumericOps, OrdOps, SelectOps, SignedOps,
     },
     dtype::traits::{Element, Float, FromCast, Integer, Numeric, Signed},
     layout::Layout,
 };
 
 /// The CPU backend. Zero-sized; all state lives in the buffers themselves.
+#[derive(Debug)]
 pub struct Cpu;
 
-impl<T: Element> Backend<T> for Cpu {
+impl BackendDevice for Cpu {
     type Device = ();
+}
+
+impl<T: Element> Backend<T> for Cpu {
     type Storage = Vec<T>;
 
     fn from_slice(data: &[T], _device: &Self::Device) -> Self::Storage {
@@ -86,6 +90,20 @@ fn zip_map<T: Element, U: Send>(
             .map(|(i, j)| func(a[i], b[j]))
             .collect()
     }
+}
+
+/// Applies a binary function in place: `a[i] = func(a[i], b[i])`, reading `b`
+/// through `bl` (already broadcast to `a`'s shape). `a` must be contiguous.
+fn inplace_map<T: Element>(a: &mut [T], b: &[T], bl: &Layout, func: impl Fn(T, T) -> T + Sync) {
+    let offsets: Vec<usize> = bl.offsets().collect();
+    a.par_iter_mut()
+        .zip(offsets)
+        .for_each(|(x, i)| *x = func(*x, b[i]));
+}
+
+/// Applies a scalar function in place: `a[i] = func(a[i], s)`.
+fn inplace_map_scalar<T: Element>(a: &mut [T], s: T, func: impl Fn(T, T) -> T + Sync) {
+    a.par_iter_mut().for_each(|x| *x = func(*x, s));
 }
 
 /// Decomposes a row-major linear index into a multi-index over `dims`.
@@ -220,6 +238,42 @@ impl<T: Numeric> NumericOps<T> for Cpu {
 
     fn div_scalar(a: &Self::Storage, al: &Layout, s: T) -> Self::Storage {
         map(a, al, |x| x / s)
+    }
+
+    fn add_inplace(a: &mut Self::Storage, b: &Self::Storage, bl: &Layout) {
+        inplace_map(a, b, bl, |x, y| x + y)
+    }
+
+    fn sub_inplace(a: &mut Self::Storage, b: &Self::Storage, bl: &Layout) {
+        inplace_map(a, b, bl, |x, y| x - y)
+    }
+
+    fn mul_inplace(a: &mut Self::Storage, b: &Self::Storage, bl: &Layout) {
+        inplace_map(a, b, bl, |x, y| x * y)
+    }
+
+    fn div_inplace(a: &mut Self::Storage, b: &Self::Storage, bl: &Layout) {
+        inplace_map(a, b, bl, |x, y| x / y)
+    }
+
+    fn rem_inplace(a: &mut Self::Storage, b: &Self::Storage, bl: &Layout) {
+        inplace_map(a, b, bl, |x, y| x % y)
+    }
+
+    fn add_scalar_inplace(a: &mut Self::Storage, s: T) {
+        inplace_map_scalar(a, s, |x, y| x + y)
+    }
+
+    fn sub_scalar_inplace(a: &mut Self::Storage, s: T) {
+        inplace_map_scalar(a, s, |x, y| x - y)
+    }
+
+    fn mul_scalar_inplace(a: &mut Self::Storage, s: T) {
+        inplace_map_scalar(a, s, |x, y| x * y)
+    }
+
+    fn div_scalar_inplace(a: &mut Self::Storage, s: T) {
+        inplace_map_scalar(a, s, |x, y| x / y)
     }
 
     fn sum(a: &Self::Storage, al: &Layout, axes: &[usize]) -> Self::Storage {

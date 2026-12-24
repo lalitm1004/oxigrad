@@ -11,8 +11,8 @@ pub mod cpu;
 pub mod traits;
 
 pub use traits::{
-    Backend, CastOps, EqOps, FloatOps, FloatPredicateOps, IntegerOps, NumericOps, OrdOps,
-    SelectOps, SignedOps,
+    Backend, BackendDevice, CastOps, EqOps, FloatOps, FloatPredicateOps, IntegerOps, NumericOps,
+    OrdOps, SelectOps, SignedOps,
 };
 
 #[cfg(test)]

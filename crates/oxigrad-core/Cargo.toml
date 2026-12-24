@@ -9,3 +9,35 @@ thiserror = "2.0.0"
 
 [dev-dependencies]
 proptest = "1.0.0"
+
+[[example]]
+name = "tensor_basic"
+path = "examples/tensor/basic.rs"
+
+[[example]]
+name = "tensor_arithmetic"
+path = "examples/tensor/arithmetic.rs"
+
+[[example]]
+name = "tensor_views"
+path = "examples/tensor/views.rs"
+
+[[example]]
+name = "tensor_reductions"
+path = "examples/tensor/reductions.rs"
+
+[[example]]
+name = "tensor_matmul"
+path = "examples/tensor/matmul.rs"
+
+[[example]]
+name = "tensor_mini_mlp"
+path = "examples/tensor/mini_mlp.rs"
+
+[[example]]
+name = "tensor_inplace"
+path = "examples/tensor/inplace.rs"
+
+[[example]]
+name = "tensor_comparisons"
+path = "examples/tensor/comparisons.rs"

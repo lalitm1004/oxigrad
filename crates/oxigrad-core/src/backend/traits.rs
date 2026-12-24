@@ -50,20 +50,30 @@ use std::fmt::Debug;
 use crate::dtype::traits::{Element, Float, Integer, Numeric, Signed};
 use crate::layout::Layout;
 
+/// Device identity, shared across element types.
+///
+/// A backend's device type does not depend on the element type `T`, so it
+/// lives on this non-generic parent trait rather than on [`Backend`]. This is
+/// what lets a `Tensor<bool, B>` and a `Tensor<f32, B>` share a single
+/// `Device` type.
+pub trait BackendDevice: Debug {
+    /// Which piece of hardware a buffer lives on (`()` for CPU, a GPU handle
+    /// for a GPU backend). Buffers on different devices cannot be combined.
+    type Device: Clone + Debug + PartialEq;
+}
+
 /// Base tier: storage and device management for a single element type `T`.
 ///
 /// Implemented once per element type a backend supports. [`Backend::Storage`]
 /// is the concrete buffer type (`Vec<T>` for CPU, a device handle for a GPU
-/// backend) and [`Backend::Device`] identifies the device a buffer lives on.
-pub trait Backend<T: Element> {
-    /// Which piece of hardware a buffer lives on (`()` for CPU, a GPU handle
-    /// for a GPU backend). Buffers on different devices cannot be combined.
-    type Device: Clone + Debug + PartialEq;
-
-    /// The concrete buffer type. Required to be `Send` so a parallel backend
-    /// (for example a rayon-based CPU backend) can move buffers across
-    /// threads.
-    type Storage: Send;
+/// backend) and [`BackendDevice::Device`] identifies the device a buffer lives
+/// on.
+pub trait Backend<T: Element>: BackendDevice {
+    /// The concrete buffer type. Required to be `Send` (so a parallel backend
+    /// such as a rayon-based CPU backend can move buffers across threads),
+    /// `Debug` (so `Tensor` can derive `Debug` through its `Arc`), and `Clone`
+    /// (so in-place ops can `Arc::make_mut`).
+    type Storage: Send + Debug + Clone;
 
     /// Copies `data` into a new buffer on `device`.
     fn from_slice(data: &[T], device: &Self::Device) -> Self::Storage;
@@ -127,6 +137,34 @@ pub trait NumericOps<T: Numeric>: Backend<T> {
 
     /// Divides every element by the scalar `s`.
     fn div_scalar(a: &Self::Storage, al: &Layout, s: T) -> Self::Storage;
+
+    /// In-place elementwise addition: `a[i] = a[i] + b[i]`, where `b` is read
+    /// through `bl` (already broadcast to `a`'s shape). `a` must be contiguous.
+    fn add_inplace(a: &mut Self::Storage, b: &Self::Storage, bl: &Layout);
+
+    /// In-place elementwise subtraction. Same contract as [`add_inplace`](Self::add_inplace).
+    fn sub_inplace(a: &mut Self::Storage, b: &Self::Storage, bl: &Layout);
+
+    /// In-place elementwise multiplication. Same contract as [`add_inplace`](Self::add_inplace).
+    fn mul_inplace(a: &mut Self::Storage, b: &Self::Storage, bl: &Layout);
+
+    /// In-place elementwise division. Same contract as [`add_inplace`](Self::add_inplace).
+    fn div_inplace(a: &mut Self::Storage, b: &Self::Storage, bl: &Layout);
+
+    /// In-place elementwise remainder. Same contract as [`add_inplace`](Self::add_inplace).
+    fn rem_inplace(a: &mut Self::Storage, b: &Self::Storage, bl: &Layout);
+
+    /// In-place `a[i] += s`.
+    fn add_scalar_inplace(a: &mut Self::Storage, s: T);
+
+    /// In-place `a[i] -= s`.
+    fn sub_scalar_inplace(a: &mut Self::Storage, s: T);
+
+    /// In-place `a[i] *= s`.
+    fn mul_scalar_inplace(a: &mut Self::Storage, s: T);
+
+    /// In-place `a[i] /= s`.
+    fn div_scalar_inplace(a: &mut Self::Storage, s: T);
 
     /// Sums along `axes`, which the tensor layer has already validated as
     /// in-bounds and deduplicated. `axes` may be empty (a no-op copy) up to
