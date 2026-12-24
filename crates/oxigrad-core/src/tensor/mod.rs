@@ -1,0 +1,929 @@
+//! The [`Tensor`] type: a view over a backend buffer plus a [`Layout`].
+//!
+//! A tensor pairs a [`Shape`]/[`Layout`] with a shared, reference-counted
+//! backend buffer. Cloning a tensor is therefore cheap: it only bumps an
+//! `Arc`, and any number of views can share the same underlying storage.
+//!
+//! Operations come in three flavors:
+//!
+//! - **Out-of-place methods** (`.add(...)`, `.sqrt()`, ...) return a fresh
+//!   tensor and a [`TensorResult`], since they can fail (device mismatch,
+//!   incompatible broadcast).
+//! - **In-place methods** (`.add_(...)`, `.mul_scalar_(...)`) mutate `self`
+//!   and reuse its buffer where possible.
+//! - **Operator traits** (`+`, `*`, `+=`, ...) are thin conveniences that
+//!   panic on failure, since a std operator cannot return a `Result`.
+
+use std::fmt;
+use std::ops::{
+    Add, AddAssign, BitAnd, BitOr, BitXor, Div, DivAssign, Mul, MulAssign, Neg, Rem, RemAssign,
+    Shl, Shr, Sub, SubAssign,
+};
+use std::sync::Arc;
+
+use crate::{
+    backend::{
+        Backend, CastOps, EqOps, FloatOps, FloatPredicateOps, IntegerOps, NumericOps, OrdOps,
+        SelectOps, SignedOps,
+    },
+    dtype::traits::{Element, Float, Integer, Numeric, Signed},
+    layout::{Layout, Shape},
+};
+
+pub mod error;
+pub use error::{TensorError, TensorResult};
+
+/// A view over a shared backend buffer.
+#[derive(Clone)]
+pub struct Tensor<T: Element, B: Backend<T>> {
+    storage: Arc<B::Storage>,
+    layout: Layout,
+    device: B::Device,
+}
+
+impl<T: Element, B: Backend<T>> fmt::Display for Tensor<T, B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let data = self.to_vec();
+        f.write_str("Tensor(")?;
+        fmt_nested(f, &data, self.layout.shape().dims())?;
+        write!(f, ", dtype={})", T::DTYPE.name())
+    }
+}
+
+impl<T: Element, B: Backend<T>> fmt::Debug for Tensor<T, B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+/// Recursively writes `data` (row-major) as a nested `[ ... ]` literal matching
+/// `dims`, using `Debug` for the elements so floats keep their `.0` and `NaN`.
+fn fmt_nested<T: fmt::Debug>(
+    f: &mut fmt::Formatter<'_>,
+    data: &[T],
+    dims: &[usize],
+) -> fmt::Result {
+    if dims.is_empty() {
+        return write!(f, "{:?}", data[0]);
+    }
+    let inner: usize = dims[1..].iter().product();
+    f.write_str("[")?;
+    for i in 0..dims[0] {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        fmt_nested(f, &data[i * inner..(i + 1) * inner], &dims[1..])?;
+    }
+    f.write_str("]")
+}
+
+impl<T: Element, B: Backend<T>> Tensor<T, B> {
+    /// Creates a tensor from a slice of `data` and a shape, on `device`.
+    pub fn new(data: &[T], dims: &[usize], device: B::Device) -> TensorResult<Self> {
+        let shape = Shape::new(dims)?;
+        if data.len() != shape.size() {
+            return Err(TensorError::DataSizeMismatch {
+                expected: shape.size(),
+                actual: data.len(),
+            });
+        }
+        let layout = Layout::contiguous(shape)?;
+        Ok(Self {
+            storage: Arc::new(B::from_slice(data, &device)),
+            layout,
+            device,
+        })
+    }
+
+    /// Creates a tensor filled with `value`, of shape `dims`, on `device`.
+    pub fn full(value: T, dims: &[usize], device: B::Device) -> TensorResult<Self> {
+        let shape = Shape::new(dims.to_vec())?;
+        let layout = Layout::contiguous(shape.clone())?;
+        Ok(Self {
+            storage: Arc::new(B::full(value, shape.size(), &device)),
+            layout,
+            device,
+        })
+    }
+
+    /// The logical shape.
+    pub fn shape(&self) -> &Shape {
+        self.layout.shape()
+    }
+
+    /// The number of axes.
+    pub fn rank(&self) -> usize {
+        self.layout.rank()
+    }
+
+    /// The total number of logical elements.
+    pub fn size(&self) -> usize {
+        self.layout.size()
+    }
+
+    /// The device this tensor lives on.
+    pub fn device(&self) -> &B::Device {
+        &self.device
+    }
+
+    /// The layout (shape, strides, offset) describing this view.
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// Copies this tensor's elements back to the host in row-major order.
+    pub fn to_vec(&self) -> Vec<T> {
+        if self.layout.is_contiguous() {
+            B::to_vec(&self.storage)
+        } else {
+            B::to_vec(&B::compact(&self.storage, &self.layout))
+        }
+    }
+
+    /// Returns the single element of a scalar tensor.
+    pub fn item(&self) -> TensorResult<T> {
+        if self.layout.size() != 1 {
+            return Err(TensorError::NotScalar {
+                size: self.layout.size(),
+            });
+        }
+        Ok(self.to_vec()[0])
+    }
+
+    /// Swaps two axes (a transpose). Pure view, no data movement.
+    pub fn transpose(&self, a: usize, b: usize) -> Result<Self, TensorError> {
+        Ok(Self {
+            storage: Arc::clone(&self.storage),
+            layout: self.layout.transpose(a, b)?,
+            device: self.device.clone(),
+        })
+    }
+
+    /// Slices `len` elements along `axis`, starting at `start`. Pure view.
+    pub fn narrow(&self, axis: usize, start: usize, len: usize) -> Result<Self, TensorError> {
+        Ok(Self {
+            storage: Arc::clone(&self.storage),
+            layout: self.layout.narrow(axis, start, len)?,
+            device: self.device.clone(),
+        })
+    }
+
+    /// Removes every size-1 axis. Pure view.
+    pub fn squeeze(&self) -> Result<Self, TensorError> {
+        Ok(Self {
+            storage: Arc::clone(&self.storage),
+            layout: self.layout.squeeze()?,
+            device: self.device.clone(),
+        })
+    }
+
+    /// Inserts a size-1 axis at `axis`. Pure view.
+    pub fn unsqueeze(&self, axis: usize) -> Result<Self, TensorError> {
+        Ok(Self {
+            storage: Arc::clone(&self.storage),
+            layout: self.layout.unsqueeze(axis)?,
+            device: self.device.clone(),
+        })
+    }
+
+    /// Reshapes to `dims`. If the current layout is not contiguous, this
+    /// compacts first — the one place a "view" op can silently cost a copy.
+    pub fn reshape(&self, dims: &[usize]) -> Result<Self, TensorError> {
+        match self.layout.reshape(dims.to_vec()) {
+            Ok(layout) => Ok(Self {
+                storage: Arc::clone(&self.storage),
+                layout,
+                device: self.device.clone(),
+            }),
+            Err(crate::layout::LayoutError::NotContiguous) => {
+                let compacted = B::compact(&self.storage, &self.layout);
+                let new_layout = Layout::contiguous(Shape::new(dims.to_vec())?)?;
+                Ok(Self {
+                    storage: Arc::new(compacted),
+                    layout: new_layout,
+                    device: self.device.clone(),
+                })
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Casts every element from `T` to `U`, producing a `Tensor<U, B>`.
+    pub fn cast<U: Element>(&self) -> TensorResult<Tensor<U, B>>
+    where
+        B: CastOps<T, U> + Backend<U>,
+    {
+        let storage = B::cast(&self.storage, &self.layout);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        Ok(Tensor {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+
+    fn check_same_device(&self, other: &Self) -> Result<(), TensorError> {
+        if self.device != other.device {
+            return Err(TensorError::DeviceMismatch {
+                a: format!("{:?}", self.device),
+                b: format!("{:?}", other.device),
+            });
+        }
+        Ok(())
+    }
+
+    /// Cross-element-type device check (devices are shared across `T`, so the
+    /// two `Device` types coincide).
+    fn check_same_device_as<U: Element>(&self, other: &Tensor<U, B>) -> Result<(), TensorError>
+    where
+        B: Backend<U>,
+    {
+        if self.device != other.device {
+            return Err(TensorError::DeviceMismatch {
+                a: format!("{:?}", self.device),
+                b: format!("{:?}", other.device),
+            });
+        }
+        Ok(())
+    }
+
+    /// Shared driver for a binary op: broadcast, run the backend, wrap.
+    fn binary_op<F>(&self, other: &Self, op: F) -> TensorResult<Self>
+    where
+        F: FnOnce(&B::Storage, &Layout, &B::Storage, &Layout) -> B::Storage,
+    {
+        self.check_same_device(other)?;
+        let (al, bl) = self.layout.broadcast_pair(&other.layout)?;
+        let storage = op(&self.storage, &al, &other.storage, &bl);
+        let out_layout = Layout::contiguous(al.shape().clone())?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+
+    /// Shared driver for a unary op.
+    fn unary_op<F>(&self, op: F) -> TensorResult<Self>
+    where
+        F: FnOnce(&B::Storage, &Layout) -> B::Storage,
+    {
+        let storage = op(&self.storage, &self.layout);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+
+    /// Shared driver for a reduction: validate axes, compute the output dims,
+    /// run the backend.
+    fn reduce_op<F>(&self, axes: &[usize], op: F) -> TensorResult<Self>
+    where
+        F: FnOnce(&B::Storage, &Layout, &[usize]) -> B::Storage,
+    {
+        let out_dims = self.reduced_dims(axes)?;
+        let storage = op(&self.storage, &self.layout, axes);
+        let out_layout = Layout::contiguous(Shape::new(out_dims)?)?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+
+    /// The shape with `axes` removed, validating each axis is in bounds.
+    fn reduced_dims(&self, axes: &[usize]) -> Result<Vec<usize>, TensorError> {
+        let dims = self.layout.shape().dims();
+        let rank = dims.len();
+        for &ax in axes {
+            if ax >= rank {
+                return Err(TensorError::BadAxis { axis: ax, rank });
+            }
+        }
+        Ok(dims
+            .iter()
+            .enumerate()
+            .filter(|(ax, _)| !axes.contains(ax))
+            .map(|(_, &d)| d)
+            .collect())
+    }
+
+    /// Ensures `self` is contiguous and broadcasts `other` onto its shape,
+    /// returning `other`'s broadcast layout. Used by in-place ops.
+    fn broadcast_inplace(&mut self, other: &Self) -> TensorResult<Layout> {
+        self.check_same_device(other)?;
+        if !self.layout.is_contiguous() {
+            let compacted = B::compact(&self.storage, &self.layout);
+            self.storage = Arc::new(compacted);
+            self.layout = Layout::contiguous(self.layout.shape().clone())?;
+        }
+        Ok(other.layout.broadcast_to(self.layout.shape().dims())?)
+    }
+}
+
+// --- Numeric: arithmetic, ordering, reductions, matmul --------------------
+
+impl<T: Numeric, B: NumericOps<T>> Tensor<T, B> {
+    pub fn add(&self, other: &Self) -> TensorResult<Self> {
+        self.binary_op(other, B::add)
+    }
+
+    pub fn sub(&self, other: &Self) -> TensorResult<Self> {
+        self.binary_op(other, B::sub)
+    }
+
+    pub fn mul(&self, other: &Self) -> TensorResult<Self> {
+        self.binary_op(other, B::mul)
+    }
+
+    pub fn div(&self, other: &Self) -> TensorResult<Self> {
+        self.binary_op(other, B::div)
+    }
+
+    pub fn rem(&self, other: &Self) -> TensorResult<Self> {
+        self.binary_op(other, B::rem)
+    }
+
+    pub fn min(&self, other: &Self) -> TensorResult<Self> {
+        self.binary_op(other, B::min)
+    }
+
+    pub fn max(&self, other: &Self) -> TensorResult<Self> {
+        self.binary_op(other, B::max)
+    }
+
+    pub fn clamp(&self, lo: T, hi: T) -> TensorResult<Self> {
+        let storage = B::clamp(&self.storage, &self.layout, lo, hi);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+
+    pub fn add_scalar(&self, s: T) -> TensorResult<Self> {
+        self.scalar_unary(s, |a, al, s| B::add_scalar(a, al, s))
+    }
+
+    pub fn sub_scalar(&self, s: T) -> TensorResult<Self> {
+        self.scalar_unary(s, |a, al, s| B::sub_scalar(a, al, s))
+    }
+
+    pub fn mul_scalar(&self, s: T) -> TensorResult<Self> {
+        self.scalar_unary(s, |a, al, s| B::mul_scalar(a, al, s))
+    }
+
+    pub fn div_scalar(&self, s: T) -> TensorResult<Self> {
+        self.scalar_unary(s, |a, al, s| B::div_scalar(a, al, s))
+    }
+
+    pub fn sum(&self, axes: &[usize]) -> TensorResult<Self> {
+        self.reduce_op(axes, B::sum)
+    }
+
+    pub fn prod(&self, axes: &[usize]) -> TensorResult<Self> {
+        self.reduce_op(axes, B::prod)
+    }
+
+    pub fn matmul(&self, other: &Self) -> TensorResult<Self> {
+        self.check_same_device(other)?;
+        let ad = self.layout.shape().dims();
+        let bd = other.layout.shape().dims();
+        let a_rank = ad.len();
+        let b_rank = bd.len();
+        if a_rank < 2 || b_rank < 2 {
+            return Err(TensorError::MatmulRank {
+                a: a_rank,
+                b: b_rank,
+            });
+        }
+        let (m, k_a) = (ad[a_rank - 2], ad[a_rank - 1]);
+        let (k_b, n) = (bd[b_rank - 2], bd[b_rank - 1]);
+        if k_a != k_b {
+            return Err(TensorError::MatmulInner { a: k_a, b: k_b });
+        }
+        let a_batch = &ad[..a_rank - 2];
+        let b_batch = &bd[..b_rank - 2];
+        if a_batch != b_batch {
+            return Err(TensorError::MatmulBatch {
+                a: a_batch.to_vec(),
+                b: b_batch.to_vec(),
+            });
+        }
+        let mut out_dims = a_batch.to_vec();
+        out_dims.extend([m, n]);
+        let storage = B::matmul(&self.storage, &self.layout, &other.storage, &other.layout);
+        let out_layout = Layout::contiguous(Shape::new(out_dims)?)?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+
+    /// In-place `self += other`. `other` must broadcast onto `self`'s shape.
+    pub fn add_(&mut self, other: &Self) -> TensorResult<()> {
+        let bl = self.broadcast_inplace(other)?;
+        let out = Arc::make_mut(&mut self.storage);
+        B::add_inplace(out, &other.storage, &bl);
+        Ok(())
+    }
+
+    pub fn sub_(&mut self, other: &Self) -> TensorResult<()> {
+        let bl = self.broadcast_inplace(other)?;
+        let out = Arc::make_mut(&mut self.storage);
+        B::sub_inplace(out, &other.storage, &bl);
+        Ok(())
+    }
+
+    pub fn mul_(&mut self, other: &Self) -> TensorResult<()> {
+        let bl = self.broadcast_inplace(other)?;
+        let out = Arc::make_mut(&mut self.storage);
+        B::mul_inplace(out, &other.storage, &bl);
+        Ok(())
+    }
+
+    pub fn div_(&mut self, other: &Self) -> TensorResult<()> {
+        let bl = self.broadcast_inplace(other)?;
+        let out = Arc::make_mut(&mut self.storage);
+        B::div_inplace(out, &other.storage, &bl);
+        Ok(())
+    }
+
+    pub fn rem_(&mut self, other: &Self) -> TensorResult<()> {
+        let bl = self.broadcast_inplace(other)?;
+        let out = Arc::make_mut(&mut self.storage);
+        B::rem_inplace(out, &other.storage, &bl);
+        Ok(())
+    }
+
+    pub fn add_scalar_(&mut self, s: T) -> TensorResult<()> {
+        self.scalar_inplace(s, |a, s| B::add_scalar_inplace(a, s))
+    }
+
+    pub fn sub_scalar_(&mut self, s: T) -> TensorResult<()> {
+        self.scalar_inplace(s, |a, s| B::sub_scalar_inplace(a, s))
+    }
+
+    pub fn mul_scalar_(&mut self, s: T) -> TensorResult<()> {
+        self.scalar_inplace(s, |a, s| B::mul_scalar_inplace(a, s))
+    }
+
+    pub fn div_scalar_(&mut self, s: T) -> TensorResult<()> {
+        self.scalar_inplace(s, |a, s| B::div_scalar_inplace(a, s))
+    }
+
+    fn scalar_unary<F>(&self, s: T, op: F) -> TensorResult<Self>
+    where
+        F: FnOnce(&B::Storage, &Layout, T) -> B::Storage,
+    {
+        let storage = op(&self.storage, &self.layout, s);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+
+    fn scalar_inplace<F>(&mut self, s: T, op: F) -> TensorResult<()>
+    where
+        F: FnOnce(&mut B::Storage, T),
+    {
+        if !self.layout.is_contiguous() {
+            let compacted = B::compact(&self.storage, &self.layout);
+            self.storage = Arc::new(compacted);
+            self.layout = Layout::contiguous(self.layout.shape().clone())?;
+        }
+        let out = Arc::make_mut(&mut self.storage);
+        op(out, s);
+        Ok(())
+    }
+}
+
+// --- Signed: negation, absolute value, signum ----------------------------
+
+impl<T: Signed, B: SignedOps<T>> Tensor<T, B> {
+    pub fn neg(&self) -> TensorResult<Self> {
+        self.unary_op(B::neg)
+    }
+
+    pub fn abs(&self) -> TensorResult<Self> {
+        self.unary_op(B::abs)
+    }
+
+    pub fn signum(&self) -> TensorResult<Self> {
+        self.unary_op(B::signum)
+    }
+}
+
+// --- Integer: bitwise ops and shifts --------------------------------------
+
+impl<T: Integer, B: IntegerOps<T>> Tensor<T, B> {
+    pub fn bitand(&self, other: &Self) -> TensorResult<Self> {
+        self.binary_op(other, B::bitand)
+    }
+
+    pub fn bitor(&self, other: &Self) -> TensorResult<Self> {
+        self.binary_op(other, B::bitor)
+    }
+
+    pub fn bitxor(&self, other: &Self) -> TensorResult<Self> {
+        self.binary_op(other, B::bitxor)
+    }
+
+    pub fn shl(&self, shift: u32) -> TensorResult<Self> {
+        let storage = B::shl(&self.storage, &self.layout, shift);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+
+    pub fn shr(&self, shift: u32) -> TensorResult<Self> {
+        let storage = B::shr(&self.storage, &self.layout, shift);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+}
+
+// --- Float: transcendentals, rounding, mean -------------------------------
+
+impl<T: Float, B: FloatOps<T>> Tensor<T, B> {
+    pub fn sqrt(&self) -> TensorResult<Self> {
+        self.unary_op(B::sqrt)
+    }
+
+    pub fn exp(&self) -> TensorResult<Self> {
+        self.unary_op(B::exp)
+    }
+
+    pub fn ln(&self) -> TensorResult<Self> {
+        self.unary_op(B::ln)
+    }
+
+    pub fn powi(&self, n: i32) -> TensorResult<Self> {
+        let storage = B::powi(&self.storage, &self.layout, n);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+
+    pub fn powf(&self, n: T) -> TensorResult<Self> {
+        let storage = B::powf(&self.storage, &self.layout, n);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+
+    pub fn floor(&self) -> TensorResult<Self> {
+        self.unary_op(B::floor)
+    }
+
+    pub fn ceil(&self) -> TensorResult<Self> {
+        self.unary_op(B::ceil)
+    }
+
+    pub fn round(&self) -> TensorResult<Self> {
+        self.unary_op(B::round)
+    }
+
+    pub fn tanh(&self) -> TensorResult<Self> {
+        self.unary_op(B::tanh)
+    }
+
+    pub fn sinh(&self) -> TensorResult<Self> {
+        self.unary_op(B::sinh)
+    }
+
+    pub fn cosh(&self) -> TensorResult<Self> {
+        self.unary_op(B::cosh)
+    }
+
+    pub fn sin(&self) -> TensorResult<Self> {
+        self.unary_op(B::sin)
+    }
+
+    pub fn cos(&self) -> TensorResult<Self> {
+        self.unary_op(B::cos)
+    }
+
+    pub fn tan(&self) -> TensorResult<Self> {
+        self.unary_op(B::tan)
+    }
+
+    pub fn log2(&self) -> TensorResult<Self> {
+        self.unary_op(B::log2)
+    }
+
+    pub fn log10(&self) -> TensorResult<Self> {
+        self.unary_op(B::log10)
+    }
+
+    pub fn exp2(&self) -> TensorResult<Self> {
+        self.unary_op(B::exp2)
+    }
+
+    pub fn recip(&self) -> TensorResult<Self> {
+        self.unary_op(B::recip)
+    }
+
+    pub fn ln_1p(&self) -> TensorResult<Self> {
+        self.unary_op(B::ln_1p)
+    }
+
+    pub fn exp_m1(&self) -> TensorResult<Self> {
+        self.unary_op(B::exp_m1)
+    }
+
+    pub fn rsqrt(&self) -> TensorResult<Self> {
+        self.unary_op(B::rsqrt)
+    }
+
+    pub fn sigmoid(&self) -> TensorResult<Self> {
+        self.unary_op(B::sigmoid)
+    }
+
+    pub fn mean(&self, axes: &[usize]) -> TensorResult<Self> {
+        let out_dims = self.reduced_dims(axes)?;
+        let storage = B::mean(&self.storage, &self.layout, axes);
+        let out_layout = Layout::contiguous(Shape::new(out_dims)?)?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+}
+
+// --- Comparisons (write bool) ---------------------------------------------
+
+macro_rules! impl_cmp_op {
+    ($method:ident, $backend:ident) => {
+        pub fn $method(&self, other: &Self) -> TensorResult<Tensor<bool, B>> {
+            self.check_same_device(other)?;
+            let (al, bl) = self.layout.broadcast_pair(&other.layout)?;
+            let storage = B::$backend(&self.storage, &al, &other.storage, &bl);
+            let out_layout = Layout::contiguous(al.shape().clone())?;
+            Ok(Tensor {
+                storage: Arc::new(storage),
+                layout: out_layout,
+                device: self.device.clone(),
+            })
+        }
+    };
+}
+
+impl<T: Element, B: EqOps<T>> Tensor<T, B> {
+    impl_cmp_op!(eq, eq);
+    impl_cmp_op!(ne, ne);
+}
+
+impl<T: Numeric, B: OrdOps<T>> Tensor<T, B> {
+    impl_cmp_op!(lt, lt);
+    impl_cmp_op!(le, le);
+    impl_cmp_op!(gt, gt);
+    impl_cmp_op!(ge, ge);
+}
+
+// --- Float predicates (write bool) ----------------------------------------
+
+impl<T: Float, B: FloatPredicateOps<T>> Tensor<T, B> {
+    pub fn is_nan(&self) -> TensorResult<Tensor<bool, B>> {
+        let storage = B::is_nan(&self.storage, &self.layout);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        Ok(Tensor {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+
+    pub fn is_finite(&self) -> TensorResult<Tensor<bool, B>> {
+        let storage = B::is_finite(&self.storage, &self.layout);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        Ok(Tensor {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+}
+
+// --- Select ---------------------------------------------------------------
+
+impl<B: Backend<bool>> Tensor<bool, B> {
+    /// Picks `a` where `self` is true, `b` otherwise, broadcasting all three.
+    pub fn select<T: Element>(
+        &self,
+        a: &Tensor<T, B>,
+        b: &Tensor<T, B>,
+    ) -> TensorResult<Tensor<T, B>>
+    where
+        B: SelectOps<T> + Backend<T>,
+    {
+        self.check_same_device_as(a)?;
+        self.check_same_device_as(b)?;
+
+        // Broadcast cond and a to a common shape, then with b.
+        let (cond_l, _) = self.layout.broadcast_pair(a.layout())?;
+        let (cond_l, b_l) = cond_l.broadcast_pair(b.layout())?;
+        let target = cond_l.shape().dims().to_vec();
+        let a_l = a.layout().broadcast_to(&target)?;
+
+        let storage = B::select(&self.storage, &cond_l, &a.storage, &a_l, &b.storage, &b_l);
+        let out_layout = Layout::contiguous(cond_l.shape().clone())?;
+        Ok(Tensor {
+            storage: Arc::new(storage),
+            layout: out_layout,
+            device: self.device.clone(),
+        })
+    }
+}
+
+// --- Operator traits ------------------------------------------------------
+
+macro_rules! impl_binary_op {
+    ($trait:ident, $method:ident) => {
+        impl<T: Numeric, B: NumericOps<T>> $trait for &Tensor<T, B> {
+            type Output = Tensor<T, B>;
+            fn $method(self, rhs: Self) -> Self::Output {
+                Tensor::$method(self, rhs).expect(concat!(
+                    "tensor ",
+                    stringify!($method),
+                    " failed"
+                ))
+            }
+        }
+        impl<T: Numeric, B: NumericOps<T>> $trait for Tensor<T, B> {
+            type Output = Tensor<T, B>;
+            fn $method(self, rhs: Self) -> Self::Output {
+                Tensor::$method(&self, &rhs).expect(concat!(
+                    "tensor ",
+                    stringify!($method),
+                    " failed"
+                ))
+            }
+        }
+    };
+}
+
+macro_rules! impl_scalar_op {
+    ($trait:ident, $method:ident, $scalar:ident) => {
+        impl<T: Numeric, B: NumericOps<T>> $trait<T> for &Tensor<T, B> {
+            type Output = Tensor<T, B>;
+            fn $method(self, rhs: T) -> Self::Output {
+                Tensor::$scalar(self, rhs).expect(concat!(
+                    "tensor ",
+                    stringify!($scalar),
+                    " failed"
+                ))
+            }
+        }
+        impl<T: Numeric, B: NumericOps<T>> $trait<T> for Tensor<T, B> {
+            type Output = Tensor<T, B>;
+            fn $method(self, rhs: T) -> Self::Output {
+                Tensor::$scalar(&self, rhs).expect(concat!(
+                    "tensor ",
+                    stringify!($scalar),
+                    " failed"
+                ))
+            }
+        }
+    };
+}
+
+macro_rules! impl_bitwise_op {
+    ($trait:ident, $method:ident) => {
+        impl<T: Integer, B: IntegerOps<T>> $trait for &Tensor<T, B> {
+            type Output = Tensor<T, B>;
+            fn $method(self, rhs: Self) -> Self::Output {
+                Tensor::$method(self, rhs).expect(concat!(
+                    "tensor ",
+                    stringify!($method),
+                    " failed"
+                ))
+            }
+        }
+        impl<T: Integer, B: IntegerOps<T>> $trait for Tensor<T, B> {
+            type Output = Tensor<T, B>;
+            fn $method(self, rhs: Self) -> Self::Output {
+                Tensor::$method(&self, &rhs).expect(concat!(
+                    "tensor ",
+                    stringify!($method),
+                    " failed"
+                ))
+            }
+        }
+    };
+}
+
+macro_rules! impl_assign_op {
+    ($trait:ident, $method:ident, $inplace:ident) => {
+        impl<T: Numeric, B: NumericOps<T>> $trait<Tensor<T, B>> for Tensor<T, B> {
+            fn $method(&mut self, rhs: Tensor<T, B>) {
+                self.$inplace(&rhs)
+                    .expect(concat!("tensor ", stringify!($inplace), " failed"))
+            }
+        }
+        impl<T: Numeric, B: NumericOps<T>> $trait<&Tensor<T, B>> for Tensor<T, B> {
+            fn $method(&mut self, rhs: &Tensor<T, B>) {
+                self.$inplace(rhs)
+                    .expect(concat!("tensor ", stringify!($inplace), " failed"))
+            }
+        }
+    };
+}
+
+macro_rules! impl_scalar_assign_op {
+    ($trait:ident, $method:ident, $inplace:ident) => {
+        impl<T: Numeric, B: NumericOps<T>> $trait<T> for Tensor<T, B> {
+            fn $method(&mut self, rhs: T) {
+                self.$inplace(rhs)
+                    .expect(concat!("tensor ", stringify!($inplace), " failed"))
+            }
+        }
+    };
+}
+
+impl_binary_op!(Add, add);
+impl_binary_op!(Sub, sub);
+impl_binary_op!(Mul, mul);
+impl_binary_op!(Div, div);
+impl_binary_op!(Rem, rem);
+
+impl_scalar_op!(Add, add, add_scalar);
+impl_scalar_op!(Sub, sub, sub_scalar);
+impl_scalar_op!(Mul, mul, mul_scalar);
+impl_scalar_op!(Div, div, div_scalar);
+
+impl<T: Signed, B: SignedOps<T>> Neg for &Tensor<T, B> {
+    type Output = Tensor<T, B>;
+    fn neg(self) -> Self::Output {
+        Tensor::neg(self).expect("tensor neg failed")
+    }
+}
+impl<T: Signed, B: SignedOps<T>> Neg for Tensor<T, B> {
+    type Output = Tensor<T, B>;
+    fn neg(self) -> Self::Output {
+        Tensor::neg(&self).expect("tensor neg failed")
+    }
+}
+
+impl_bitwise_op!(BitAnd, bitand);
+impl_bitwise_op!(BitOr, bitor);
+impl_bitwise_op!(BitXor, bitxor);
+
+impl<T: Integer, B: IntegerOps<T>> Shl<u32> for &Tensor<T, B> {
+    type Output = Tensor<T, B>;
+    fn shl(self, rhs: u32) -> Self::Output {
+        Tensor::shl(self, rhs).expect("tensor shl failed")
+    }
+}
+impl<T: Integer, B: IntegerOps<T>> Shl<u32> for Tensor<T, B> {
+    type Output = Tensor<T, B>;
+    fn shl(self, rhs: u32) -> Self::Output {
+        Tensor::shl(&self, rhs).expect("tensor shl failed")
+    }
+}
+impl<T: Integer, B: IntegerOps<T>> Shr<u32> for &Tensor<T, B> {
+    type Output = Tensor<T, B>;
+    fn shr(self, rhs: u32) -> Self::Output {
+        Tensor::shr(self, rhs).expect("tensor shr failed")
+    }
+}
+impl<T: Integer, B: IntegerOps<T>> Shr<u32> for Tensor<T, B> {
+    type Output = Tensor<T, B>;
+    fn shr(self, rhs: u32) -> Self::Output {
+        Tensor::shr(&self, rhs).expect("tensor shr failed")
+    }
+}
+
+impl_assign_op!(AddAssign, add_assign, add_);
+impl_assign_op!(SubAssign, sub_assign, sub_);
+impl_assign_op!(MulAssign, mul_assign, mul_);
+impl_assign_op!(DivAssign, div_assign, div_);
+impl_assign_op!(RemAssign, rem_assign, rem_);
+
+impl_scalar_assign_op!(AddAssign, add_assign, add_scalar_);
+impl_scalar_assign_op!(SubAssign, sub_assign, sub_scalar_);
+impl_scalar_assign_op!(MulAssign, mul_assign, mul_scalar_);
+impl_scalar_assign_op!(DivAssign, div_assign, div_scalar_);
+
+#[cfg(test)]
+mod tests;
