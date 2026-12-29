@@ -594,6 +594,17 @@ fn select_backward() {
 }
 
 #[test]
+fn no_grad_prevents_recording() {
+    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+        .unwrap()
+        .requires_grad(true);
+
+    let y = crate::autograd::no_grad(|| x.mul_scalar(2.0).unwrap());
+    assert!(!y.is_tracked());
+    assert!(x.is_tracked());
+}
+
+#[test]
 fn silu_backward_numerical() {
     let mixed = [0.5, -1.5, 2.0];
     check_unary(|t| t.silu().unwrap(), &mixed);
