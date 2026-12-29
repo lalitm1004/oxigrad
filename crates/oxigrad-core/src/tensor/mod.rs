@@ -824,6 +824,25 @@ impl<T: Float, B: FloatOps<T>> Tensor<T, B> {
         Ok(self.record(OpKind::Relu, OpParams::None, &[], result))
     }
 
+    pub fn silu(&self) -> TensorResult<Self> {
+        let result = self.unary_op(B::silu)?;
+        Ok(self.record(OpKind::Silu, OpParams::None, &[], result))
+    }
+
+    pub fn leaky_relu(&self, alpha: T) -> TensorResult<Self> {
+        let storage = B::leaky_relu(&self.storage, &self.layout, alpha);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        let result = Self::from_parts(Arc::new(storage), out_layout, self.device.clone());
+        Ok(self.record(OpKind::LeakyRelu, OpParams::Scalar(alpha), &[], result))
+    }
+
+    pub fn elu(&self, alpha: T) -> TensorResult<Self> {
+        let storage = B::elu(&self.storage, &self.layout, alpha);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        let result = Self::from_parts(Arc::new(storage), out_layout, self.device.clone());
+        Ok(self.record(OpKind::Elu, OpParams::Scalar(alpha), &[], result))
+    }
+
     /// Maximum along `axes` (unrecorded; used to stabilize `softmax`).
     pub fn amax(&self, axes: &[usize]) -> TensorResult<Self> {
         self.reduce_op(axes, B::amax)

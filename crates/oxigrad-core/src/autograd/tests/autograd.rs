@@ -592,3 +592,37 @@ fn select_backward() {
     assert_eq!(a.grad().unwrap().to_vec(), vec![1.0, 0.0, 1.0]);
     assert_eq!(b.grad().unwrap().to_vec(), vec![0.0, 1.0, 0.0]);
 }
+
+#[test]
+fn silu_backward_numerical() {
+    let mixed = [0.5, -1.5, 2.0];
+    check_unary(|t| t.silu().unwrap(), &mixed);
+}
+
+#[test]
+fn leaky_relu_backward() {
+    let alpha = 0.01;
+    let x = Tensor::<f64, Cpu>::new(&[-1.0, 0.5, 3.0], &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    x.leaky_relu(alpha)
+        .unwrap()
+        .sum(&[0])
+        .unwrap()
+        .backward()
+        .unwrap();
+    let expected = Tensor::<f64, Cpu>::new(&[alpha, 1.0, 1.0], &[3], ()).unwrap();
+    assert_close(&x.grad().unwrap(), &expected, 1e-9);
+}
+
+#[test]
+fn elu_backward() {
+    let alpha = 1.0;
+    let x = Tensor::<f64, Cpu>::new(&[-1.0, 0.5, 3.0], &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    x.elu(alpha).unwrap().sum(&[0]).unwrap().backward().unwrap();
+    // grad = alpha * exp(x) where x < 0, else 1
+    let expected = Tensor::<f64, Cpu>::new(&[alpha * (-1.0f64).exp(), 1.0, 1.0], &[3], ()).unwrap();
+    assert_close(&x.grad().unwrap(), &expected, 1e-9);
+}

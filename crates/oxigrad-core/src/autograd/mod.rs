@@ -73,6 +73,9 @@ pub(crate) enum OpKind {
     Abs,
     Recip,
     Relu,
+    Silu,
+    LeakyRelu,
+    Elu,
     Floor,
     Ceil,
     Round,
@@ -495,6 +498,41 @@ fn backward_op<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>>(
             let zeros = Tensor::full(T::ZERO, x.shape().dims(), x.device().clone()).unwrap();
             let mask = x.gt(&zeros).unwrap().cast::<T>().unwrap();
             accumulate(data, inputs[0], &g * &mask);
+        }
+        OpKind::Silu => {
+            let x = data.nodes[inputs[0]].value.clone();
+            let sig = x.sigmoid().unwrap();
+            let one_minus_sig = sig.neg().unwrap().add_scalar(T::ONE).unwrap();
+            let one_plus = x.mul(&one_minus_sig).unwrap().add_scalar(T::ONE).unwrap();
+            let grad_per = sig.mul(&one_plus).unwrap();
+            accumulate(data, inputs[0], &g * &grad_per);
+        }
+        OpKind::LeakyRelu => {
+            let OpParams::Scalar(alpha) = params else {
+                unreachable!("LeakyRelu requires Scalar params");
+            };
+            let x = data.nodes[inputs[0]].value.clone();
+            let zeros = Tensor::full(T::ZERO, x.shape().dims(), x.device().clone()).unwrap();
+            let mask = x.gt(&zeros).unwrap().cast::<T>().unwrap();
+            let one_minus_mask = mask.neg().unwrap().add_scalar(T::ONE).unwrap();
+            let slope = mask
+                .add(&one_minus_mask.mul_scalar(alpha).unwrap())
+                .unwrap();
+            accumulate(data, inputs[0], &g * &slope);
+        }
+        OpKind::Elu => {
+            let OpParams::Scalar(alpha) = params else {
+                unreachable!("Elu requires Scalar params");
+            };
+            let x = data.nodes[inputs[0]].value.clone();
+            let zeros = Tensor::full(T::ZERO, x.shape().dims(), x.device().clone()).unwrap();
+            let mask = x.gt(&zeros).unwrap().cast::<T>().unwrap();
+            let one_minus_mask = mask.neg().unwrap().add_scalar(T::ONE).unwrap();
+            let value_plus_alpha = value.add_scalar(alpha).unwrap();
+            let grad_per = mask
+                .add(&one_minus_mask.mul(&value_plus_alpha).unwrap())
+                .unwrap();
+            accumulate(data, inputs[0], &g * &grad_per);
         }
         OpKind::Softmax => {
             let OpParams::Axis(axis) = params else {
