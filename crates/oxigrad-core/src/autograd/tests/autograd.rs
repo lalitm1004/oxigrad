@@ -421,3 +421,82 @@ fn cross_entropy_backward_exact() {
         assert!((a - b).abs() < 1e-9, "{a} != {b}");
     }
 }
+
+#[test]
+fn scalar_ops_backward() {
+    let x_data = [1.0, 2.0, 3.0];
+    let s = 4.0;
+
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    x.mul_scalar(s)
+        .unwrap()
+        .sum(&[0])
+        .unwrap()
+        .backward()
+        .unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![s; 3]);
+
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    x.div_scalar(s)
+        .unwrap()
+        .sum(&[0])
+        .unwrap()
+        .backward()
+        .unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![1.0 / s; 3]);
+
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    x.add_scalar(s)
+        .unwrap()
+        .sum(&[0])
+        .unwrap()
+        .backward()
+        .unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![1.0; 3]);
+
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    x.sub_scalar(s)
+        .unwrap()
+        .sum(&[0])
+        .unwrap()
+        .backward()
+        .unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![1.0; 3]);
+}
+
+#[test]
+fn zero_grad_ops_backward() {
+    let x_data = [1.5, -1.5, 2.5];
+
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    x.floor().unwrap().sum(&[0]).unwrap().backward().unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![0.0; 3]);
+
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    x.ceil().unwrap().sum(&[0]).unwrap().backward().unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![0.0; 3]);
+
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    x.round().unwrap().sum(&[0]).unwrap().backward().unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![0.0; 3]);
+
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    x.signum().unwrap().sum(&[0]).unwrap().backward().unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![0.0; 3]);
+}

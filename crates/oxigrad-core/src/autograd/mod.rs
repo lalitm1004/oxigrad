@@ -57,6 +57,10 @@ pub(crate) enum OpKind {
     Sub,
     Mul,
     Div,
+    AddScalar,
+    SubScalar,
+    MulScalar,
+    DivScalar,
     Neg,
     Max,
     Min,
@@ -69,6 +73,10 @@ pub(crate) enum OpKind {
     Abs,
     Recip,
     Relu,
+    Floor,
+    Ceil,
+    Round,
+    Signum,
     Softmax,
     LogSoftmax,
     Mse,
@@ -82,13 +90,15 @@ pub(crate) enum OpKind {
     Unsqueeze,
 }
 
-/// Extra metadata for parameterized ops.
+/// Extra metadata for parameterized ops, carrying the scalar `T` values an op
+/// needs (for example a scale factor or a clamp bound).
 #[derive(Clone)]
-pub(crate) enum OpParams {
+pub(crate) enum OpParams<T: Element> {
     None,
     Axes(Vec<usize>),
     Transpose(usize, usize),
     Axis(usize),
+    Scalar(T),
 }
 
 /// Stable identity of one graph node, shared by the tensor and its arena slot.
@@ -115,7 +125,7 @@ impl<T: Element, B: Backend<T>> NodeRef<T, B> {
 /// A node: the op kind, inputs, metadata, output value, gradient, and handle.
 struct Node<T: Element, B: Backend<T>> {
     kind: OpKind,
-    params: OpParams,
+    params: OpParams<T>,
     inputs: Vec<NodeId>,
     value: Tensor<T, B>,
     grad: Option<Tensor<T, B>>,
@@ -164,7 +174,7 @@ impl<T: Element, B: Backend<T>> Graph<T, B> {
     pub(crate) fn record(
         &self,
         kind: OpKind,
-        params: OpParams,
+        params: OpParams<T>,
         inputs: Vec<NodeId>,
         value: Tensor<T, B>,
     ) -> Tensor<T, B> {
@@ -181,7 +191,7 @@ impl<T: Element, B: Backend<T>> Graph<T, B> {
     fn push(
         &self,
         kind: OpKind,
-        params: OpParams,
+        params: OpParams<T>,
         inputs: Vec<NodeId>,
         value: Tensor<T, B>,
     ) -> (NodeId, Rc<NodeRef<T, B>>) {
@@ -285,7 +295,7 @@ fn accumulate<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>>(
 fn backward_op<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>>(
     data: &mut GraphData<T, B>,
     kind: OpKind,
-    params: OpParams,
+    params: OpParams<T>,
     inputs: Vec<NodeId>,
     value: Tensor<T, B>,
     g: Tensor<T, B>,
@@ -311,6 +321,23 @@ fn backward_op<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>>(
             let vb = data.nodes[inputs[1]].value.clone();
             accumulate(data, inputs[0], &g / &vb);
             accumulate(data, inputs[1], -(&g * &va) / (&vb * &vb));
+        }
+        OpKind::AddScalar | OpKind::SubScalar => accumulate(data, inputs[0], g),
+        OpKind::MulScalar => {
+            let OpParams::Scalar(s) = params else {
+                unreachable!("MulScalar requires Scalar params");
+            };
+            accumulate(data, inputs[0], g.mul_scalar(s).unwrap());
+        }
+        OpKind::DivScalar => {
+            let OpParams::Scalar(s) = params else {
+                unreachable!("DivScalar requires Scalar params");
+            };
+            accumulate(data, inputs[0], g.div_scalar(s).unwrap());
+        }
+        OpKind::Floor | OpKind::Ceil | OpKind::Round | OpKind::Signum => {
+            let zero = Tensor::full(T::ZERO, g.shape().dims(), g.device().clone()).unwrap();
+            accumulate(data, inputs[0], zero);
         }
         OpKind::Neg => accumulate(data, inputs[0], -g),
         OpKind::Max => {

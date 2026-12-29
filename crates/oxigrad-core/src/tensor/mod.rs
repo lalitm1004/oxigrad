@@ -346,7 +346,13 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
     /// Records an op over `self` (and `other`, for binary ops), tagging
     /// `result` if any input is tracked. The graphs of tracked inputs are
     /// merged into the largest before recording.
-    fn record(&self, kind: OpKind, params: OpParams, other: Option<&Self>, result: Self) -> Self {
+    fn record(
+        &self,
+        kind: OpKind,
+        params: OpParams<T>,
+        other: Option<&Self>,
+        result: Self,
+    ) -> Self {
         if !recording() {
             return result;
         }
@@ -503,19 +509,23 @@ impl<T: Numeric, B: NumericOps<T>> Tensor<T, B> {
     }
 
     pub fn add_scalar(&self, s: T) -> TensorResult<Self> {
-        self.scalar_unary(s, |a, al, s| B::add_scalar(a, al, s))
+        let result = self.scalar_unary(s, |a, al, s| B::add_scalar(a, al, s))?;
+        Ok(self.record(OpKind::AddScalar, OpParams::None, None, result))
     }
 
     pub fn sub_scalar(&self, s: T) -> TensorResult<Self> {
-        self.scalar_unary(s, |a, al, s| B::sub_scalar(a, al, s))
+        let result = self.scalar_unary(s, |a, al, s| B::sub_scalar(a, al, s))?;
+        Ok(self.record(OpKind::SubScalar, OpParams::None, None, result))
     }
 
     pub fn mul_scalar(&self, s: T) -> TensorResult<Self> {
-        self.scalar_unary(s, |a, al, s| B::mul_scalar(a, al, s))
+        let result = self.scalar_unary(s, |a, al, s| B::mul_scalar(a, al, s))?;
+        Ok(self.record(OpKind::MulScalar, OpParams::Scalar(s), None, result))
     }
 
     pub fn div_scalar(&self, s: T) -> TensorResult<Self> {
-        self.scalar_unary(s, |a, al, s| B::div_scalar(a, al, s))
+        let result = self.scalar_unary(s, |a, al, s| B::div_scalar(a, al, s))?;
+        Ok(self.record(OpKind::DivScalar, OpParams::Scalar(s), None, result))
     }
 
     pub fn sum(&self, axes: &[usize]) -> TensorResult<Self> {
@@ -654,7 +664,8 @@ impl<T: Signed, B: SignedOps<T>> Tensor<T, B> {
     }
 
     pub fn signum(&self) -> TensorResult<Self> {
-        self.unary_op(B::signum)
+        let result = self.unary_op(B::signum)?;
+        Ok(self.record(OpKind::Signum, OpParams::None, None, result))
     }
 }
 
@@ -733,15 +744,18 @@ impl<T: Float, B: FloatOps<T>> Tensor<T, B> {
     }
 
     pub fn floor(&self) -> TensorResult<Self> {
-        self.unary_op(B::floor)
+        let result = self.unary_op(B::floor)?;
+        Ok(self.record(OpKind::Floor, OpParams::None, None, result))
     }
 
     pub fn ceil(&self) -> TensorResult<Self> {
-        self.unary_op(B::ceil)
+        let result = self.unary_op(B::ceil)?;
+        Ok(self.record(OpKind::Ceil, OpParams::None, None, result))
     }
 
     pub fn round(&self) -> TensorResult<Self> {
-        self.unary_op(B::round)
+        let result = self.unary_op(B::round)?;
+        Ok(self.record(OpKind::Round, OpParams::None, None, result))
     }
 
     pub fn tanh(&self) -> TensorResult<Self> {
