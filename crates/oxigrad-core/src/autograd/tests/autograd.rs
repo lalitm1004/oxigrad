@@ -222,3 +222,52 @@ fn independent_graphs_compose_uneven() {
         assert!((a - b).abs() < 1e-9, "{a} != {b}");
     }
 }
+
+#[test]
+fn transpose_before_matmul_tracked() {
+    // A tracked tensor flowing through a transpose must keep its gradient.
+    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3], ())
+        .unwrap()
+        .requires_grad(true);
+    let w = Tensor::new(&[1.0, 2.0, 3.0, 4.0], &[2, 2], ()).unwrap(); // untracked
+
+    let y = x.transpose(0, 1).unwrap().matmul(&w).unwrap();
+    let loss = y.sum(&[0, 1]).unwrap();
+    loss.backward().unwrap();
+
+    // dL/dx = transpose(dL/dx_t). dL/dx_t[i,j] = sum of w[j,:] = [3, 7].
+    assert_eq!(
+        x.grad().unwrap().to_vec(),
+        vec![3.0, 3.0, 3.0, 7.0, 7.0, 7.0]
+    );
+}
+
+#[test]
+fn reshape_backward_numerical() {
+    let x_data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[2, 3], ())
+        .unwrap()
+        .requires_grad(true);
+
+    // loss = sum(r * r) over r = reshape(x); d loss / dx = 2x.
+    let r = x.reshape(&[3, 2]).unwrap();
+    let loss = r.mul(&r).unwrap().sum(&[0, 1]).unwrap();
+    loss.backward().unwrap();
+
+    let expected: Vec<f64> = x_data.iter().map(|&v| 2.0 * v).collect();
+    assert_eq!(x.grad().unwrap().to_vec(), expected);
+}
+
+#[test]
+fn squeeze_unsqueeze_backward() {
+    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[1, 3, 1], ())
+        .unwrap()
+        .requires_grad(true);
+
+    let s = x.squeeze().unwrap(); // [3]
+    let u = s.unsqueeze(0).unwrap(); // [1, 3]
+    let loss = u.sum(&[0, 1]).unwrap();
+    loss.backward().unwrap();
+
+    assert_eq!(x.grad().unwrap().to_vec(), vec![1.0, 1.0, 1.0]);
+}

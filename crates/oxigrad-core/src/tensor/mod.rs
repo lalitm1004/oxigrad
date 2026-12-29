@@ -229,11 +229,12 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
 
     /// Swaps two axes (a transpose). Pure view, no data movement.
     pub fn transpose(&self, a: usize, b: usize) -> Result<Self, TensorError> {
-        Ok(Self::from_parts(
+        let result = Self::from_parts(
             Arc::clone(&self.storage),
             self.layout.transpose(a, b)?,
             self.device.clone(),
-        ))
+        );
+        Ok(self.record(OpKind::Transpose, OpParams::Transpose(a, b), None, result))
     }
 
     /// Slices `len` elements along `axis`, starting at `start`. Pure view.
@@ -247,42 +248,37 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
 
     /// Removes every size-1 axis. Pure view.
     pub fn squeeze(&self) -> Result<Self, TensorError> {
-        Ok(Self::from_parts(
+        let result = Self::from_parts(
             Arc::clone(&self.storage),
             self.layout.squeeze()?,
             self.device.clone(),
-        ))
+        );
+        Ok(self.record(OpKind::Squeeze, OpParams::None, None, result))
     }
 
     /// Inserts a size-1 axis at `axis`. Pure view.
     pub fn unsqueeze(&self, axis: usize) -> Result<Self, TensorError> {
-        Ok(Self::from_parts(
+        let result = Self::from_parts(
             Arc::clone(&self.storage),
             self.layout.unsqueeze(axis)?,
             self.device.clone(),
-        ))
+        );
+        Ok(self.record(OpKind::Unsqueeze, OpParams::None, None, result))
     }
 
     /// Reshapes to `dims`. If the current layout is not contiguous, this
     /// compacts first — the one place a "view" op can silently cost a copy.
     pub fn reshape(&self, dims: &[usize]) -> Result<Self, TensorError> {
-        match self.layout.reshape(dims.to_vec()) {
-            Ok(layout) => Ok(Self::from_parts(
-                Arc::clone(&self.storage),
-                layout,
-                self.device.clone(),
-            )),
+        let result = match self.layout.reshape(dims.to_vec()) {
+            Ok(layout) => Self::from_parts(Arc::clone(&self.storage), layout, self.device.clone()),
             Err(crate::layout::LayoutError::NotContiguous) => {
                 let compacted = B::compact(&self.storage, &self.layout);
                 let new_layout = Layout::contiguous(Shape::new(dims.to_vec())?)?;
-                Ok(Self::from_parts(
-                    Arc::new(compacted),
-                    new_layout,
-                    self.device.clone(),
-                ))
+                Self::from_parts(Arc::new(compacted), new_layout, self.device.clone())
             }
-            Err(e) => Err(e.into()),
-        }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(self.record(OpKind::Reshape, OpParams::None, None, result))
     }
 
     /// Casts every element from `T` to `U`, producing a `Tensor<U, B>`.

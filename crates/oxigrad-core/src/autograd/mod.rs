@@ -65,6 +65,10 @@ pub(crate) enum OpKind {
     Sum,
     Mean,
     Matmul,
+    Transpose,
+    Reshape,
+    Squeeze,
+    Unsqueeze,
 }
 
 /// Extra metadata for parameterized ops.
@@ -72,6 +76,7 @@ pub(crate) enum OpKind {
 pub(crate) enum OpParams {
     None,
     Axes(Vec<usize>),
+    Transpose(usize, usize),
 }
 
 /// Stable identity of one graph node, shared by the tensor and its arena slot.
@@ -350,6 +355,16 @@ fn backward_op<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>>(
                 .unwrap();
             accumulate(data, inputs[0], ga);
             accumulate(data, inputs[1], gb);
+        }
+        OpKind::Transpose => {
+            let OpParams::Transpose(a, b) = params else {
+                unreachable!("Transpose requires Transpose params");
+            };
+            accumulate(data, inputs[0], g.transpose(a, b).unwrap());
+        }
+        OpKind::Reshape | OpKind::Squeeze | OpKind::Unsqueeze => {
+            let target = data.nodes[inputs[0]].value.shape().dims().to_vec();
+            accumulate(data, inputs[0], g.reshape(&target).unwrap());
         }
     }
 }
