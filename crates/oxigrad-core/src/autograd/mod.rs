@@ -77,6 +77,20 @@ pub(crate) enum OpKind {
     Ceil,
     Round,
     Signum,
+    Sin,
+    Cos,
+    Tan,
+    Sinh,
+    Cosh,
+    Log2,
+    Log10,
+    Exp2,
+    Ln1p,
+    Expm1,
+    Pow,
+    Prod,
+    Clamp,
+    Select,
     Softmax,
     LogSoftmax,
     Mse,
@@ -99,6 +113,7 @@ pub(crate) enum OpParams<T: Element> {
     Transpose(usize, usize),
     Axis(usize),
     Scalar(T),
+    Scalar2(T, T),
 }
 
 /// Stable identity of one graph node, shared by the tensor and its arena slot.
@@ -338,6 +353,92 @@ fn backward_op<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>>(
         OpKind::Floor | OpKind::Ceil | OpKind::Round | OpKind::Signum => {
             let zero = Tensor::full(T::ZERO, g.shape().dims(), g.device().clone()).unwrap();
             accumulate(data, inputs[0], zero);
+        }
+        OpKind::Sin => {
+            let x = data.nodes[inputs[0]].value.clone();
+            let cos_x = x.cos().unwrap();
+            accumulate(data, inputs[0], &g * &cos_x);
+        }
+        OpKind::Cos => {
+            let x = data.nodes[inputs[0]].value.clone();
+            let neg_sin = x.sin().unwrap().neg().unwrap();
+            accumulate(data, inputs[0], &g * &neg_sin);
+        }
+        OpKind::Tan => {
+            let one_plus = value.mul(&value).unwrap().add_scalar(T::ONE).unwrap();
+            accumulate(data, inputs[0], &g * &one_plus);
+        }
+        OpKind::Sinh => {
+            let x = data.nodes[inputs[0]].value.clone();
+            let cosh_x = x.cosh().unwrap();
+            accumulate(data, inputs[0], &g * &cosh_x);
+        }
+        OpKind::Cosh => {
+            let x = data.nodes[inputs[0]].value.clone();
+            let sinh_x = x.sinh().unwrap();
+            accumulate(data, inputs[0], &g * &sinh_x);
+        }
+        OpKind::Log2 => {
+            let x = data.nodes[inputs[0]].value.clone();
+            let ln2 = T::from_usize(2).ln();
+            accumulate(data, inputs[0], (&g / &x).div_scalar(ln2).unwrap());
+        }
+        OpKind::Log10 => {
+            let x = data.nodes[inputs[0]].value.clone();
+            let ln10 = T::from_usize(10).ln();
+            accumulate(data, inputs[0], (&g / &x).div_scalar(ln10).unwrap());
+        }
+        OpKind::Exp2 => {
+            let ln2 = T::from_usize(2).ln();
+            accumulate(data, inputs[0], (&g * &value).mul_scalar(ln2).unwrap());
+        }
+        OpKind::Ln1p => {
+            let x = data.nodes[inputs[0]].value.clone();
+            let one_plus = x.add_scalar(T::ONE).unwrap();
+            accumulate(data, inputs[0], &g / &one_plus);
+        }
+        OpKind::Expm1 => {
+            let e = value.add_scalar(T::ONE).unwrap();
+            accumulate(data, inputs[0], &g * &e);
+        }
+        OpKind::Pow => {
+            let OpParams::Scalar(n) = params else {
+                unreachable!("Pow requires Scalar params");
+            };
+            let x = data.nodes[inputs[0]].value.clone();
+            let x_pow = x.powf(n - T::ONE).unwrap();
+            accumulate(data, inputs[0], (&g * &x_pow).mul_scalar(n).unwrap());
+        }
+        OpKind::Prod => {
+            let OpParams::Axes(axes) = params else {
+                unreachable!("Prod requires Axes params");
+            };
+            let x = data.nodes[inputs[0]].value.clone();
+            let dims = x.shape().dims().to_vec();
+            let prod = expand(&value, &axes, &dims);
+            let g_expanded = expand(&g, &axes, &dims);
+            let g_prod = &g_expanded * &prod;
+            accumulate(data, inputs[0], &g_prod / &x);
+        }
+        OpKind::Clamp => {
+            let OpParams::Scalar2(lo, hi) = params else {
+                unreachable!("Clamp requires Scalar2 params");
+            };
+            let x = data.nodes[inputs[0]].value.clone();
+            let dims = x.shape().dims();
+            let device = x.device().clone();
+            let lo_t = Tensor::full(lo, dims, device.clone()).unwrap();
+            let hi_t = Tensor::full(hi, dims, device).unwrap();
+            let above = x.gt(&lo_t).unwrap().cast::<T>().unwrap();
+            let below = x.lt(&hi_t).unwrap().cast::<T>().unwrap();
+            let mask = &above * &below;
+            accumulate(data, inputs[0], &g * &mask);
+        }
+        OpKind::Select => {
+            let mask = data.nodes[inputs[2]].value.clone();
+            accumulate(data, inputs[0], &g * &mask);
+            let one_minus = mask.neg().unwrap().add_scalar(T::ONE).unwrap();
+            accumulate(data, inputs[1], &g * &one_minus);
         }
         OpKind::Neg => accumulate(data, inputs[0], -g),
         OpKind::Max => {

@@ -210,6 +210,10 @@ pub trait Float: Signed {
     const NEG_INFINITY: Self;
     const NAN: Self;
 
+    /// Constructs `Self` from an `f64`, truncating like `as`. Used to bridge
+    /// host-side constants (for example an integer power exponent) into `Self`.
+    fn from_f64(n: f64) -> Self;
+
     fn sqrt(self) -> Self;
 
     fn exp(self) -> Self;
