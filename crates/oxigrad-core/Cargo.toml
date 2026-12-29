@@ -41,3 +41,7 @@ path = "examples/tensor/inplace.rs"
 [[example]]
 name = "tensor_comparisons"
 path = "examples/tensor/comparisons.rs"
+
+[[example]]
+name = "tensor_autograd"
+path = "examples/tensor/autograd.rs"
