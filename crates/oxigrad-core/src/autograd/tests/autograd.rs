@@ -626,3 +626,31 @@ fn elu_backward() {
     let expected = Tensor::<f64, Cpu>::new(&[alpha * (-1.0f64).exp(), 1.0, 1.0], &[3], ()).unwrap();
     assert_close(&x.grad().unwrap(), &expected, 1e-9);
 }
+
+#[test]
+fn permute_backward() {
+    let x_data: Vec<f64> = (0..24).map(|i| i as f64).collect();
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[2, 3, 4], ())
+        .unwrap()
+        .requires_grad(true);
+    x.permute(&[1, 2, 0])
+        .unwrap()
+        .sum(&[0, 1, 2])
+        .unwrap()
+        .backward()
+        .unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![1.0; 24]);
+}
+
+#[test]
+fn flatten_backward() {
+    let x_data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[2, 3], ())
+        .unwrap()
+        .requires_grad(true);
+    let y = x.flatten().unwrap();
+    (&y * &y).sum(&[0]).unwrap().backward().unwrap();
+    let expected: Vec<f64> = x_data.iter().map(|&v| 2.0 * v).collect();
+    let expected = Tensor::<f64, Cpu>::new(&expected, &[2, 3], ()).unwrap();
+    assert_close(&x.grad().unwrap(), &expected, 1e-9);
+}

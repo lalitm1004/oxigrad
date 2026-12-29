@@ -105,6 +105,7 @@ pub(crate) enum OpKind {
     Reshape,
     Squeeze,
     Unsqueeze,
+    Permute,
 }
 
 /// Extra metadata for parameterized ops, carrying the scalar `T` values an op
@@ -117,6 +118,7 @@ pub(crate) enum OpParams<T: Element> {
     Axis(usize),
     Scalar(T),
     Scalar2(T, T),
+    Permute(Vec<usize>),
 }
 
 /// Stable identity of one graph node, shared by the tensor and its arena slot.
@@ -637,6 +639,16 @@ fn backward_op<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>>(
                 unreachable!("Transpose requires Transpose params");
             };
             accumulate(data, inputs[0], g.transpose(a, b).unwrap());
+        }
+        OpKind::Permute => {
+            let OpParams::Permute(axes) = params else {
+                unreachable!("Permute requires Permute params");
+            };
+            let mut inv = vec![0usize; axes.len()];
+            for (i, &ax) in axes.iter().enumerate() {
+                inv[ax] = i;
+            }
+            accumulate(data, inputs[0], g.permute(&inv).unwrap());
         }
         OpKind::Reshape | OpKind::Squeeze | OpKind::Unsqueeze => {
             let target = data.nodes[inputs[0]].value.shape().dims().to_vec();

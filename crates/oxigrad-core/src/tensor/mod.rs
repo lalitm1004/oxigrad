@@ -237,6 +237,26 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
         Ok(self.record(OpKind::Transpose, OpParams::Transpose(a, b), &[], result))
     }
 
+    /// Reorders axes by the permutation `axes`. Pure view, no data movement.
+    pub fn permute(&self, axes: &[usize]) -> Result<Self, TensorError> {
+        let result = Self::from_parts(
+            Arc::clone(&self.storage),
+            self.layout.permute(axes)?,
+            self.device.clone(),
+        );
+        Ok(self.record(
+            OpKind::Permute,
+            OpParams::Permute(axes.to_vec()),
+            &[],
+            result,
+        ))
+    }
+
+    /// Flattens to a 1-D tensor. Equivalent to `reshape(&[size])`.
+    pub fn flatten(&self) -> Result<Self, TensorError> {
+        self.reshape(&[self.shape().size()])
+    }
+
     /// Slices `len` elements along `axis`, starting at `start`. Pure view.
     pub fn narrow(&self, axis: usize, start: usize, len: usize) -> Result<Self, TensorError> {
         Ok(Self::from_parts(
