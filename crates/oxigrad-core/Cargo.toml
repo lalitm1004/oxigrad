@@ -46,3 +46,7 @@ path = "examples/tensor/comparisons.rs"
 [[example]]
 name = "tensor_autograd"
 path = "examples/tensor/autograd.rs"
+
+[[example]]
+name = "train_mlp"
+path = "examples/tensor/train_mlp.rs"
