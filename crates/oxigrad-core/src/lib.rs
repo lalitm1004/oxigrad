@@ -8,7 +8,7 @@
 //! - [`layout`]: the [`layout::Layout`] view descriptor that maps a tensor's
 //!   logical elements onto a flat buffer via a shape, strides, and an offset.
 //! - [`backend`]: the traits decoupling tensor operations from the hardware
-//!   that runs them, plus the parallel [`backend::cpu::Cpu`] reference backend.
+//!   that runs them, plus the parallel [`backend::cpu::CpuParallel`] reference backend.
 //! - [`tensor`]: the [`tensor::Tensor`] type that ties a layout to a backend
 //!   buffer.
 //! - [`autograd`]: reverse-mode differentiation via a computation

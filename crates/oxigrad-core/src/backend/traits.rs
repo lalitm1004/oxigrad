@@ -1,7 +1,7 @@
 //! Backend traits: the interface between generic tensor code and whatever
 //! hardware actually stores and computes on the data.
 //!
-//! A *backend* is a zero-sized marker type (for example [`Cpu`](super::cpu::Cpu))
+//! A *backend* is a zero-sized marker type (for example [`CpuParallel`](super::cpu::CpuParallel))
 //! that implements these traits once per element tier it supports. A GPU
 //! backend might implement [`FloatOps`] only for `f32`, say, and nothing for
 //! `i64`, while the CPU reference backend implements every tier for every

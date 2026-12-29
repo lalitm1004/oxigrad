@@ -1,15 +1,15 @@
 //! Tests for the SGD optimizer.
 
-use crate::backend::cpu::Cpu;
+use crate::backend::cpu::CpuParallel;
 use crate::optim::Sgd;
 use crate::tensor::Tensor;
 
 #[test]
 fn sgd_step_updates_param() {
-    let mut x = Tensor::<f64, Cpu>::new(&[2.0], &[1], ())
+    let mut x = Tensor::<f64, CpuParallel>::new(&[2.0], &[1], ())
         .unwrap()
         .requires_grad(true);
-    let target = Tensor::<f64, Cpu>::new(&[0.0], &[1], ()).unwrap();
+    let target = Tensor::<f64, CpuParallel>::new(&[0.0], &[1], ()).unwrap();
 
     // mse = (2 - 0)^2 = 4; grad = 2 * (2 - 0) = 4.
     x.mse(&target).unwrap().backward().unwrap();
@@ -24,10 +24,10 @@ fn sgd_step_updates_param() {
 #[test]
 fn sgd_step_detaches_for_next_iteration() {
     // Two steps must not accumulate gradients: each step starts fresh.
-    let mut x = Tensor::<f64, Cpu>::new(&[2.0], &[1], ())
+    let mut x = Tensor::<f64, CpuParallel>::new(&[2.0], &[1], ())
         .unwrap()
         .requires_grad(true);
-    let target = Tensor::<f64, Cpu>::new(&[0.0], &[1], ()).unwrap();
+    let target = Tensor::<f64, CpuParallel>::new(&[0.0], &[1], ()).unwrap();
     let sgd = Sgd::<f64>::new(0.1);
 
     for _ in 0..2 {

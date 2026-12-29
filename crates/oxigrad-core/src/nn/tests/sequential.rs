@@ -3,20 +3,20 @@
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-use crate::backend::cpu::Cpu;
+use crate::backend::cpu::CpuParallel;
 use crate::nn::{Linear, Module, ReLU, Sequential, Sigmoid};
 use crate::tensor::Tensor;
 
 #[test]
 fn sequential_forward_and_parameters() {
     let mut rng = StdRng::seed_from_u64(3);
-    let mut model = Sequential::<f64, Cpu>::new()
+    let mut model = Sequential::<f64, CpuParallel>::new()
         .push(Linear::new(3, 4, (), &mut rng).unwrap())
         .push(ReLU)
         .push(Linear::new(4, 2, (), &mut rng).unwrap())
         .push(Sigmoid);
 
-    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[1, 3], ()).unwrap();
+    let x = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0], &[1, 3], ()).unwrap();
     let y = model.forward(&x).unwrap();
     assert_eq!(y.shape().dims(), vec![1, 2]);
 
@@ -28,12 +28,12 @@ fn sequential_forward_and_parameters() {
 #[test]
 fn sequential_backward_reaches_all_params() {
     let mut rng = StdRng::seed_from_u64(4);
-    let model = Sequential::<f64, Cpu>::new()
+    let model = Sequential::<f64, CpuParallel>::new()
         .push(Linear::new(3, 4, (), &mut rng).unwrap())
         .push(ReLU)
         .push(Linear::new(4, 1, (), &mut rng).unwrap());
 
-    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[1, 3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0], &[1, 3], ())
         .unwrap()
         .requires_grad(true);
 

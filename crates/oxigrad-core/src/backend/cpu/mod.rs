@@ -495,9 +495,6 @@ pub type CpuParallel = CpuBackend<Parallel>;
 /// The sequential CPU backend, running ops single-threaded.
 pub type CpuSequential = CpuBackend<Sequential>;
 
-/// Backward-compatible alias for [`CpuParallel`].
-pub type Cpu = CpuParallel;
-
 impl<M: Mode> BackendDevice for CpuBackend<M> {
     type Device = ();
 }

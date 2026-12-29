@@ -16,7 +16,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use oxigrad_core::autograd::no_grad;
-use oxigrad_core::backend::cpu::Cpu;
+use oxigrad_core::backend::cpu::CpuSequential;
 use oxigrad_core::nn::{Linear, Module, Sequential, Tanh};
 use oxigrad_core::optim::Sgd;
 use oxigrad_core::tensor::Tensor;
@@ -33,7 +33,7 @@ const GRID: usize = 80;
 /// Number of frames in the GIF.
 const FRAMES: usize = 20;
 /// Total training epochs.
-const EPOCHS: usize = 1000;
+const EPOCHS: usize = 5000;
 /// Image size in pixels (square).
 const SIZE: u32 = 600;
 /// Per-frame GIF delay in milliseconds.
@@ -73,15 +73,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             2
         });
     }
-    let x_t = Tensor::<f64, Cpu>::new(&coords, &[N, 2], ()).unwrap();
+    let x_t = Tensor::<f64, CpuSequential>::new(&coords, &[N, 2], ()).unwrap();
     let mut one_hot = vec![0.0; N * 3];
     for (i, &l) in labels.iter().enumerate() {
         one_hot[i * 3 + l] = 1.0;
     }
-    let y_t = Tensor::<f64, Cpu>::new(&one_hot, &[N, 3], ()).unwrap();
+    let y_t = Tensor::<f64, CpuSequential>::new(&one_hot, &[N, 3], ()).unwrap();
 
     // --- Model -------------------------------------------------------------
-    let mut model = Sequential::<f64, Cpu>::new()
+    let mut model = Sequential::<f64, CpuSequential>::new()
         .push(Linear::new(2, 16, (), &mut rng).unwrap())
         .push(Tanh)
         .push(Linear::new(16, 16, (), &mut rng).unwrap())
@@ -106,7 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 v.push(-RANGE + iy as f64 * step);
             }
         }
-        Tensor::<f64, Cpu>::new(&v, &[GRID * GRID, 2], ()).unwrap()
+        Tensor::<f64, CpuSequential>::new(&v, &[GRID * GRID, 2], ()).unwrap()
     };
 
     // --- Train + render -----------------------------------------------------
@@ -143,8 +143,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// frame counter.
 fn render(
     root: &DrawingArea<BitMapBackend, plotters::coord::Shift>,
-    model: &Sequential<f64, Cpu>,
-    grid_coords: &Tensor<f64, Cpu>,
+    model: &Sequential<f64, CpuSequential>,
+    grid_coords: &Tensor<f64, CpuSequential>,
     train_coords: &[f64],
     labels: &[usize],
     epoch: usize,

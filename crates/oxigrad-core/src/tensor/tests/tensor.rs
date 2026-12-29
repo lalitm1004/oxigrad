@@ -1,17 +1,17 @@
 //! Tests for the [`Tensor`] type.
 
 use crate::{
-    backend::cpu::Cpu,
+    backend::cpu::CpuParallel,
     dtype::traits::Element,
     tensor::{Tensor, TensorError},
 };
 
 /// Builds a CPU tensor from a slice and shape.
-fn t<T: Element>(dims: &[usize], data: &[T]) -> Tensor<T, Cpu> {
+fn t<T: Element>(dims: &[usize], data: &[T]) -> Tensor<T, CpuParallel> {
     Tensor::new(data, dims, ()).unwrap()
 }
 
-fn assert_data<T: Element>(tensor: &Tensor<T, Cpu>, expected: &[T]) {
+fn assert_data<T: Element>(tensor: &Tensor<T, CpuParallel>, expected: &[T]) {
     assert_eq!(tensor.to_vec().as_slice(), expected);
 }
 
@@ -26,7 +26,7 @@ fn new_and_accessors() {
 
 #[test]
 fn new_data_size_mismatch() {
-    let err = Tensor::<i32, Cpu>::new(&[1, 2, 3], &[2, 2], ()).unwrap_err();
+    let err = Tensor::<i32, CpuParallel>::new(&[1, 2, 3], &[2, 2], ()).unwrap_err();
     assert!(matches!(
         err,
         TensorError::DataSizeMismatch {
@@ -60,7 +60,7 @@ fn display_and_debug_format() {
 
 #[test]
 fn full_and_item() {
-    let x = Tensor::<i32, Cpu>::full(7, &[2, 2], ()).unwrap();
+    let x = Tensor::<i32, CpuParallel>::full(7, &[2, 2], ()).unwrap();
     assert_data(&x, &[7, 7, 7, 7]);
 
     let s = t(&[], &[42i32]);
@@ -242,7 +242,7 @@ fn predicates() {
 #[test]
 fn cast() {
     let a = t(&[3], &[1i32, 2, 3]);
-    let c: Tensor<f32, Cpu> = a.cast().unwrap();
+    let c: Tensor<f32, CpuParallel> = a.cast().unwrap();
     assert_data(&c, &[1.0, 2.0, 3.0]);
 }
 

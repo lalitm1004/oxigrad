@@ -2,16 +2,16 @@
 //! forward pass, then backprop. No `Graph` is named at the call site: each
 //! leaf gets its own graph lazily, and combining tensors merges their graphs.
 
-use oxigrad_core::backend::cpu::Cpu;
+use oxigrad_core::backend::cpu::CpuParallel;
 use oxigrad_core::tensor::Tensor;
 
 fn main() {
     // Tracked leaves: these get gradients. Note the independent graphs: `x`
     // and `w` each created their own graph, merged on the first op.
-    let x = Tensor::<f32, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+    let x = Tensor::<f32, CpuParallel>::new(&[1.0, 2.0, 3.0], &[3], ())
         .unwrap()
         .requires_grad(true);
-    let w = Tensor::<f32, Cpu>::new(&[4.0, 5.0, 6.0], &[3], ())
+    let w = Tensor::<f32, CpuParallel>::new(&[4.0, 5.0, 6.0], &[3], ())
         .unwrap()
         .requires_grad(true);
 
@@ -32,7 +32,7 @@ fn main() {
 
     // A one-layer "network": y = relu(x @ w + b), loss = sum(y).
     // Weights chosen so the ReLU is active for both hidden units.
-    let x2 = Tensor::<f32, Cpu>::new(&[1.0, 2.0, 0.5], &[1, 3], ())
+    let x2 = Tensor::<f32, CpuParallel>::new(&[1.0, 2.0, 0.5], &[1, 3], ())
         .unwrap()
         .requires_grad(true);
     let w1 = Tensor::new(&[0.5, 0.3, 0.8, 0.1, 0.4, 0.2], &[3, 2], ()).unwrap();

@@ -1,15 +1,15 @@
 //! Tests for reverse-mode autograd, using finite-difference gradient checks.
 
 use crate::autograd::Graph;
-use crate::backend::cpu::Cpu;
+use crate::backend::cpu::CpuParallel;
 use crate::tensor::Tensor;
 
 /// Central-difference gradient of `f` with respect to `x`.
 fn numerical_grad(
-    f: impl Fn(Tensor<f64, Cpu>) -> f64,
+    f: impl Fn(Tensor<f64, CpuParallel>) -> f64,
     x_data: &[f64],
     dims: &[usize],
-) -> Tensor<f64, Cpu> {
+) -> Tensor<f64, CpuParallel> {
     let eps = 1e-6;
     let mut grads = vec![0.0; x_data.len()];
     for i in 0..x_data.len() {
@@ -24,7 +24,7 @@ fn numerical_grad(
     Tensor::new(&grads, dims, ()).unwrap()
 }
 
-fn assert_close(a: &Tensor<f64, Cpu>, b: &Tensor<f64, Cpu>, tol: f64) {
+fn assert_close(a: &Tensor<f64, CpuParallel>, b: &Tensor<f64, CpuParallel>, tol: f64) {
     let av = a.to_vec();
     let bv = b.to_vec();
     assert_eq!(av.len(), bv.len());
@@ -34,19 +34,19 @@ fn assert_close(a: &Tensor<f64, Cpu>, b: &Tensor<f64, Cpu>, tol: f64) {
 }
 
 /// Checks the gradient of a unary `op` against central differences.
-fn check_unary(op: impl Fn(&Tensor<f64, Cpu>) -> Tensor<f64, Cpu>, x_data: &[f64]) {
-    let x = Tensor::<f64, Cpu>::new(x_data, &[3], ())
+fn check_unary(op: impl Fn(&Tensor<f64, CpuParallel>) -> Tensor<f64, CpuParallel>, x_data: &[f64]) {
+    let x = Tensor::<f64, CpuParallel>::new(x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     let loss = op(&x).sum(&[0]).unwrap();
     loss.backward().unwrap();
-    let f = |t: Tensor<f64, Cpu>| op(&t).sum(&[0]).unwrap().item().unwrap();
+    let f = |t: Tensor<f64, CpuParallel>| op(&t).sum(&[0]).unwrap().item().unwrap();
     assert_close(&x.grad().unwrap(), &numerical_grad(f, x_data, &[3]), 1e-5);
 }
 
 #[test]
 fn mul_backward() {
-    let g = Graph::<f64, Cpu>::new();
+    let g = Graph::<f64, CpuParallel>::new();
     let x = g.leaf(&[1.0, 2.0, 3.0], &[3], ()).unwrap();
     let w = g.leaf(&[0.5, -1.0, 2.0], &[3], ()).unwrap();
     let loss = x.mul(&w).unwrap().sum(&[0]).unwrap();
@@ -57,7 +57,7 @@ fn mul_backward() {
 
 #[test]
 fn mean_backward() {
-    let g = Graph::<f64, Cpu>::new();
+    let g = Graph::<f64, CpuParallel>::new();
     let x = g.leaf(&[1.0, 2.0, 3.0, 4.0], &[2, 2], ()).unwrap();
     let loss = x.mean(&[0, 1]).unwrap();
     loss.backward().unwrap();
@@ -66,7 +66,7 @@ fn mean_backward() {
 
 #[test]
 fn broadcast_backward() {
-    let g = Graph::<f64, Cpu>::new();
+    let g = Graph::<f64, CpuParallel>::new();
     let x = g
         .leaf(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3], ())
         .unwrap();
@@ -80,7 +80,7 @@ fn broadcast_backward() {
 #[test]
 fn relu_backward() {
     let x_data = [-1.0, 0.0, 2.0, 3.0];
-    let g = Graph::<f64, Cpu>::new();
+    let g = Graph::<f64, CpuParallel>::new();
     let x = g.leaf(&x_data, &[4], ()).unwrap();
     let zeros = Tensor::new(&[0.0; 4], &[4], ()).unwrap();
     let loss = x.max(&zeros).unwrap().sum(&[0]).unwrap();
@@ -91,12 +91,12 @@ fn relu_backward() {
 #[test]
 fn sigmoid_backward_numerical() {
     let x_data = [0.5, -1.0, 2.0];
-    let g = Graph::<f64, Cpu>::new();
+    let g = Graph::<f64, CpuParallel>::new();
     let x = g.leaf(&x_data, &[3], ()).unwrap();
     let loss = x.sigmoid().unwrap().sum(&[0]).unwrap();
     loss.backward().unwrap();
 
-    let f = |x: Tensor<f64, Cpu>| x.sigmoid().unwrap().sum(&[0]).unwrap().item().unwrap();
+    let f = |x: Tensor<f64, CpuParallel>| x.sigmoid().unwrap().sum(&[0]).unwrap().item().unwrap();
     assert_close(&x.grad().unwrap(), &numerical_grad(f, &x_data, &[3]), 1e-6);
 }
 
@@ -105,12 +105,13 @@ fn matmul_backward_numerical() {
     let x_data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
     let w = Tensor::new(&[0.5, -1.0, 2.0, 0.0, 1.0, -0.5], &[3, 2], ()).unwrap();
 
-    let g = Graph::<f64, Cpu>::new();
+    let g = Graph::<f64, CpuParallel>::new();
     let x = g.leaf(&x_data, &[2, 3], ()).unwrap();
     let loss = x.matmul(&w).unwrap().sum(&[0, 1]).unwrap();
     loss.backward().unwrap();
 
-    let f = |x: Tensor<f64, Cpu>| x.matmul(&w).unwrap().sum(&[0, 1]).unwrap().item().unwrap();
+    let f =
+        |x: Tensor<f64, CpuParallel>| x.matmul(&w).unwrap().sum(&[0, 1]).unwrap().item().unwrap();
     assert_close(
         &x.grad().unwrap(),
         &numerical_grad(f, &x_data, &[2, 3]),
@@ -127,7 +128,7 @@ fn mlp_backward_numerical() {
     let w2 = Tensor::new(&[0.7, -0.6], &[2, 1], ()).unwrap();
     let b2 = Tensor::new(&[0.2], &[1], ()).unwrap();
 
-    let forward = |x: Tensor<f64, Cpu>| -> f64 {
+    let forward = |x: Tensor<f64, CpuParallel>| -> f64 {
         let zeros = Tensor::new(&[0.0, 0.0], &[2], ()).unwrap();
         let h = x.matmul(&w1).unwrap().add(&b1).unwrap();
         let h = h.max(&zeros).unwrap();
@@ -135,7 +136,7 @@ fn mlp_backward_numerical() {
         y.sigmoid().unwrap().sum(&[0, 1]).unwrap().item().unwrap()
     };
 
-    let g = Graph::<f64, Cpu>::new();
+    let g = Graph::<f64, CpuParallel>::new();
     let x = g.leaf(&x_data, &[1, 3], ()).unwrap();
     let zeros = Tensor::new(&[0.0, 0.0], &[2], ()).unwrap();
     let h = x.matmul(&w1).unwrap().add(&b1).unwrap();
@@ -153,7 +154,7 @@ fn mlp_backward_numerical() {
 
 #[test]
 fn requires_grad_builder() {
-    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0], &[3], ())
         .unwrap()
         .requires_grad(true);
     assert!(x.is_tracked());
@@ -175,7 +176,7 @@ fn requires_grad_builder() {
 
 #[test]
 fn requires_grad_detach() {
-    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0], &[2], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0], &[2], ())
         .unwrap()
         .requires_grad(true);
     let x = x.requires_grad(false);
@@ -187,10 +188,10 @@ fn requires_grad_detach() {
 fn independent_graphs_compose() {
     // Two leaves created independently (each in its own graph) must merge so
     // gradients reach BOTH.
-    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0], &[3], ())
         .unwrap()
         .requires_grad(true);
-    let w = Tensor::<f64, Cpu>::new(&[0.5, -1.0, 2.0], &[3], ())
+    let w = Tensor::<f64, CpuParallel>::new(&[0.5, -1.0, 2.0], &[3], ())
         .unwrap()
         .requires_grad(true);
 
@@ -206,11 +207,11 @@ fn independent_graphs_compose_uneven() {
     // `w` has a pre-existing chain (its graph is larger), so the merge must
     // relocate `x`'s fresh leaf into `w`'s graph and still flow gradients
     // through the chain.
-    let w = Tensor::<f64, Cpu>::new(&[0.5, -1.0, 2.0], &[3], ())
+    let w = Tensor::<f64, CpuParallel>::new(&[0.5, -1.0, 2.0], &[3], ())
         .unwrap()
         .requires_grad(true);
     let w_processed = w.sigmoid().unwrap();
-    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0], &[3], ())
         .unwrap()
         .requires_grad(true);
 
@@ -237,7 +238,7 @@ fn independent_graphs_compose_uneven() {
 #[test]
 fn transpose_before_matmul_tracked() {
     // A tracked tensor flowing through a transpose must keep its gradient.
-    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3], ())
         .unwrap()
         .requires_grad(true);
     let w = Tensor::new(&[1.0, 2.0, 3.0, 4.0], &[2, 2], ()).unwrap(); // untracked
@@ -256,7 +257,7 @@ fn transpose_before_matmul_tracked() {
 #[test]
 fn reshape_backward_numerical() {
     let x_data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[2, 3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[2, 3], ())
         .unwrap()
         .requires_grad(true);
 
@@ -271,7 +272,7 @@ fn reshape_backward_numerical() {
 
 #[test]
 fn squeeze_unsqueeze_backward() {
-    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[1, 3, 1], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0], &[1, 3, 1], ())
         .unwrap()
         .requires_grad(true);
 
@@ -314,7 +315,7 @@ fn unary_math_ops_backward_numerical() {
 
 #[test]
 fn relu_backward_exact() {
-    let x = Tensor::<f64, Cpu>::new(&[-1.0, 0.0, 2.0, 3.0], &[4], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[-1.0, 0.0, 2.0, 3.0], &[4], ())
         .unwrap()
         .requires_grad(true);
     let loss = x.relu().unwrap().sum(&[0]).unwrap();
@@ -325,7 +326,7 @@ fn relu_backward_exact() {
 #[test]
 fn softmax_forward_stable() {
     // Large values must not overflow; softmax of equal logits is uniform.
-    let x = Tensor::<f64, Cpu>::new(&[1000.0, 1000.0, 1000.0], &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[1000.0, 1000.0, 1000.0], &[3], ())
         .unwrap()
         .softmax(0)
         .unwrap();
@@ -338,15 +339,15 @@ fn softmax_forward_stable() {
 #[test]
 fn softmax_backward_numerical() {
     let x_data = [1.0, 2.0, 3.0];
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
-    let w = Tensor::<f64, Cpu>::new(&[0.5, 1.5, 2.5], &[3], ()).unwrap();
+    let w = Tensor::<f64, CpuParallel>::new(&[0.5, 1.5, 2.5], &[3], ()).unwrap();
 
     let loss = x.softmax(0).unwrap().mul(&w).unwrap().sum(&[0]).unwrap();
     loss.backward().unwrap();
 
-    let f = |t: Tensor<f64, Cpu>| {
+    let f = |t: Tensor<f64, CpuParallel>| {
         t.softmax(0)
             .unwrap()
             .mul(&w)
@@ -362,10 +363,10 @@ fn softmax_backward_numerical() {
 #[test]
 fn log_softmax_backward_numerical() {
     let x_data = [1.0, 2.0, 3.0];
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
-    let w = Tensor::<f64, Cpu>::new(&[0.5, -1.0, 2.0], &[3], ()).unwrap();
+    let w = Tensor::<f64, CpuParallel>::new(&[0.5, -1.0, 2.0], &[3], ()).unwrap();
 
     let loss = x
         .log_softmax(0)
@@ -376,7 +377,7 @@ fn log_softmax_backward_numerical() {
         .unwrap();
     loss.backward().unwrap();
 
-    let f = |t: Tensor<f64, Cpu>| {
+    let f = |t: Tensor<f64, CpuParallel>| {
         t.log_softmax(0)
             .unwrap()
             .mul(&w)
@@ -391,10 +392,10 @@ fn log_softmax_backward_numerical() {
 
 #[test]
 fn mse_backward_exact() {
-    let pred = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+    let pred = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0], &[3], ())
         .unwrap()
         .requires_grad(true);
-    let target = Tensor::<f64, Cpu>::new(&[4.0, 5.0, 6.0], &[3], ()).unwrap();
+    let target = Tensor::<f64, CpuParallel>::new(&[4.0, 5.0, 6.0], &[3], ()).unwrap();
 
     let loss = pred.mse(&target).unwrap();
     loss.backward().unwrap();
@@ -405,10 +406,11 @@ fn mse_backward_exact() {
 
 #[test]
 fn cross_entropy_backward_exact() {
-    let logits = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3], ())
+    let logits = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3], ())
         .unwrap()
         .requires_grad(true);
-    let target = Tensor::<f64, Cpu>::new(&[0.0, 1.0, 0.0, 1.0, 0.0, 0.0], &[2, 3], ()).unwrap();
+    let target =
+        Tensor::<f64, CpuParallel>::new(&[0.0, 1.0, 0.0, 1.0, 0.0, 0.0], &[2, 3], ()).unwrap();
 
     let loss = logits.cross_entropy(&target).unwrap();
     loss.backward().unwrap();
@@ -442,7 +444,7 @@ fn scalar_ops_backward() {
     let x_data = [1.0, 2.0, 3.0];
     let s = 4.0;
 
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     x.mul_scalar(s)
@@ -453,7 +455,7 @@ fn scalar_ops_backward() {
         .unwrap();
     assert_eq!(x.grad().unwrap().to_vec(), vec![s; 3]);
 
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     x.div_scalar(s)
@@ -464,7 +466,7 @@ fn scalar_ops_backward() {
         .unwrap();
     assert_eq!(x.grad().unwrap().to_vec(), vec![1.0 / s; 3]);
 
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     x.add_scalar(s)
@@ -475,7 +477,7 @@ fn scalar_ops_backward() {
         .unwrap();
     assert_eq!(x.grad().unwrap().to_vec(), vec![1.0; 3]);
 
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     x.sub_scalar(s)
@@ -491,25 +493,25 @@ fn scalar_ops_backward() {
 fn zero_grad_ops_backward() {
     let x_data = [1.5, -1.5, 2.5];
 
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     x.floor().unwrap().sum(&[0]).unwrap().backward().unwrap();
     assert_eq!(x.grad().unwrap().to_vec(), vec![0.0; 3]);
 
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     x.ceil().unwrap().sum(&[0]).unwrap().backward().unwrap();
     assert_eq!(x.grad().unwrap().to_vec(), vec![0.0; 3]);
 
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     x.round().unwrap().sum(&[0]).unwrap().backward().unwrap();
     assert_eq!(x.grad().unwrap().to_vec(), vec![0.0; 3]);
 
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     x.signum().unwrap().sum(&[0]).unwrap().backward().unwrap();
@@ -520,7 +522,7 @@ fn zero_grad_ops_backward() {
 fn pow_backward() {
     let x_data = [1.0, 2.0, 3.0];
 
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     x.powi(2).unwrap().sum(&[0]).unwrap().backward().unwrap();
@@ -529,7 +531,7 @@ fn pow_backward() {
         assert!((a - b).abs() < 1e-9, "{a} != {b}");
     }
 
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     x.powi(3).unwrap().sum(&[0]).unwrap().backward().unwrap();
@@ -538,7 +540,7 @@ fn pow_backward() {
         assert!((a - b).abs() < 1e-9, "{a} != {b}");
     }
 
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[3], ())
         .unwrap()
         .requires_grad(true);
     x.powf(1.5).unwrap().sum(&[0]).unwrap().backward().unwrap();
@@ -550,7 +552,7 @@ fn pow_backward() {
 
 #[test]
 fn prod_backward() {
-    let x = Tensor::<f64, Cpu>::new(&[2.0, 3.0, 4.0], &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[2.0, 3.0, 4.0], &[3], ())
         .unwrap()
         .requires_grad(true);
     x.prod(&[0]).unwrap().backward().unwrap();
@@ -560,7 +562,7 @@ fn prod_backward() {
 
 #[test]
 fn clamp_backward() {
-    let x = Tensor::<f64, Cpu>::new(&[-1.0, 0.5, 3.0], &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[-1.0, 0.5, 3.0], &[3], ())
         .unwrap()
         .requires_grad(true);
     x.clamp(0.0, 2.0)
@@ -574,11 +576,11 @@ fn clamp_backward() {
 
 #[test]
 fn select_backward() {
-    let cond = Tensor::<bool, Cpu>::new(&[true, false, true], &[3], ()).unwrap();
-    let a = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+    let cond = Tensor::<bool, CpuParallel>::new(&[true, false, true], &[3], ()).unwrap();
+    let a = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0], &[3], ())
         .unwrap()
         .requires_grad(true);
-    let b = Tensor::<f64, Cpu>::new(&[10.0, 20.0, 30.0], &[3], ())
+    let b = Tensor::<f64, CpuParallel>::new(&[10.0, 20.0, 30.0], &[3], ())
         .unwrap()
         .requires_grad(true);
 
@@ -595,7 +597,7 @@ fn select_backward() {
 
 #[test]
 fn no_grad_prevents_recording() {
-    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0], &[3], ())
         .unwrap()
         .requires_grad(true);
 
@@ -613,7 +615,7 @@ fn silu_backward_numerical() {
 #[test]
 fn leaky_relu_backward() {
     let alpha = 0.01;
-    let x = Tensor::<f64, Cpu>::new(&[-1.0, 0.5, 3.0], &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[-1.0, 0.5, 3.0], &[3], ())
         .unwrap()
         .requires_grad(true);
     x.leaky_relu(alpha)
@@ -622,26 +624,27 @@ fn leaky_relu_backward() {
         .unwrap()
         .backward()
         .unwrap();
-    let expected = Tensor::<f64, Cpu>::new(&[alpha, 1.0, 1.0], &[3], ()).unwrap();
+    let expected = Tensor::<f64, CpuParallel>::new(&[alpha, 1.0, 1.0], &[3], ()).unwrap();
     assert_close(&x.grad().unwrap(), &expected, 1e-9);
 }
 
 #[test]
 fn elu_backward() {
     let alpha = 1.0;
-    let x = Tensor::<f64, Cpu>::new(&[-1.0, 0.5, 3.0], &[3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&[-1.0, 0.5, 3.0], &[3], ())
         .unwrap()
         .requires_grad(true);
     x.elu(alpha).unwrap().sum(&[0]).unwrap().backward().unwrap();
     // grad = alpha * exp(x) where x < 0, else 1
-    let expected = Tensor::<f64, Cpu>::new(&[alpha * (-1.0f64).exp(), 1.0, 1.0], &[3], ()).unwrap();
+    let expected =
+        Tensor::<f64, CpuParallel>::new(&[alpha * (-1.0f64).exp(), 1.0, 1.0], &[3], ()).unwrap();
     assert_close(&x.grad().unwrap(), &expected, 1e-9);
 }
 
 #[test]
 fn permute_backward() {
     let x_data: Vec<f64> = (0..24).map(|i| i as f64).collect();
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[2, 3, 4], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[2, 3, 4], ())
         .unwrap()
         .requires_grad(true);
     x.permute(&[1, 2, 0])
@@ -656,30 +659,30 @@ fn permute_backward() {
 #[test]
 fn flatten_backward() {
     let x_data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-    let x = Tensor::<f64, Cpu>::new(&x_data, &[2, 3], ())
+    let x = Tensor::<f64, CpuParallel>::new(&x_data, &[2, 3], ())
         .unwrap()
         .requires_grad(true);
     let y = x.flatten().unwrap();
     (&y * &y).sum(&[0]).unwrap().backward().unwrap();
     let expected: Vec<f64> = x_data.iter().map(|&v| 2.0 * v).collect();
-    let expected = Tensor::<f64, Cpu>::new(&expected, &[2, 3], ()).unwrap();
+    let expected = Tensor::<f64, CpuParallel>::new(&expected, &[2, 3], ()).unwrap();
     assert_close(&x.grad().unwrap(), &expected, 1e-9);
 }
 
 #[test]
 fn concat_forward_and_backward() {
     // 1-D forward
-    let a = Tensor::<f64, Cpu>::new(&[1.0, 2.0], &[2], ()).unwrap();
-    let b = Tensor::<f64, Cpu>::new(&[3.0, 4.0, 5.0], &[3], ()).unwrap();
+    let a = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0], &[2], ()).unwrap();
+    let b = Tensor::<f64, CpuParallel>::new(&[3.0, 4.0, 5.0], &[3], ()).unwrap();
     let c = a.concat(&b, 0).unwrap();
     assert_eq!(c.to_vec(), vec![1.0, 2.0, 3.0, 4.0, 5.0]);
     assert_eq!(c.shape().dims(), vec![5]);
 
     // 2-D backward along axis 1
-    let a = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0, 4.0], &[2, 2], ())
+    let a = Tensor::<f64, CpuParallel>::new(&[1.0, 2.0, 3.0, 4.0], &[2, 2], ())
         .unwrap()
         .requires_grad(true);
-    let b = Tensor::<f64, Cpu>::new(&[5.0, 6.0], &[2, 1], ())
+    let b = Tensor::<f64, CpuParallel>::new(&[5.0, 6.0], &[2, 1], ())
         .unwrap()
         .requires_grad(true);
     a.concat(&b, 1)
