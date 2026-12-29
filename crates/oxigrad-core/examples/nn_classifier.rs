@@ -8,6 +8,8 @@
 //! intervals (via `no_grad`, so it does not pollute the training graph) and
 //! combined into `decision_boundaries.gif` with plotters.
 
+use std::path::Path;
+
 use plotters::prelude::*;
 use plotters::style::ShapeStyle;
 use rand::rngs::StdRng;
@@ -86,8 +88,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let frame_every = EPOCHS / FRAMES;
 
     // --- GIF backend -------------------------------------------------------
-    let root =
-        BitMapBackend::gif("decision_boundaries.gif", (SIZE, SIZE), 100)?.into_drawing_area();
+    let plot_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plots");
+    std::fs::create_dir_all(&plot_dir)?;
+    let gif_path = plot_dir.join("decision_boundaries.gif");
+    let root = BitMapBackend::gif(&gif_path, (SIZE, SIZE), 100)?.into_drawing_area();
 
     let grid_coords = {
         let step = 2.0 * RANGE / GRID as f64;
@@ -119,7 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    println!("wrote decision_boundaries.gif");
+    println!("wrote {}", gif_path.display());
     Ok(())
 }
 
