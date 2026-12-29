@@ -18,7 +18,7 @@ fn main() {
     println!("x      = {}", x);
     println!("w      = {}", w);
     println!("loss   = {}", loss);
-    println!("x.requires_grad() = {}", x.requires_grad());
+    println!("x.is_tracked() = {}", x.is_tracked());
 
     // Backprop.
     loss.backward().unwrap();

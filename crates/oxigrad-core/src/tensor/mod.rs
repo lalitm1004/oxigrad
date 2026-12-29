@@ -19,10 +19,11 @@ use std::ops::{
     Add, AddAssign, BitAnd, BitOr, BitXor, Div, DivAssign, Mul, MulAssign, Neg, Rem, RemAssign,
     Shl, Shr, Sub, SubAssign,
 };
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::{
-    autograd::{Graph, NodeId, Op, recording},
+    autograd::{Graph, NodeId, NodeRef, Op, recording},
     backend::{
         Backend, CastOps, EqOps, FloatOps, FloatPredicateOps, IntegerOps, NumericOps, OrdOps,
         SelectOps, SignedOps,
@@ -40,9 +41,7 @@ pub struct Tensor<T: Element, B: Backend<T>> {
     storage: Arc<B::Storage>,
     layout: Layout,
     device: B::Device,
-    requires_grad: bool,
-    graph: Option<Graph<T, B>>,
-    node: Option<NodeId>,
+    node: Option<Rc<NodeRef<T, B>>>,
 }
 
 impl<T: Element, B: Backend<T>> Clone for Tensor<T, B> {
@@ -51,9 +50,7 @@ impl<T: Element, B: Backend<T>> Clone for Tensor<T, B> {
             storage: Arc::clone(&self.storage),
             layout: self.layout.clone(),
             device: self.device.clone(),
-            requires_grad: self.requires_grad,
-            graph: self.graph.clone(),
-            node: self.node,
+            node: self.node.clone(),
         }
     }
 }
@@ -65,46 +62,59 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
             storage,
             layout,
             device,
-            requires_grad: false,
-            graph: None,
             node: None,
         }
     }
 
     /// Tags this tensor as a tracked node in `graph`.
-    pub(crate) fn tracked(self, graph: Graph<T, B>, node: NodeId) -> Self {
+    pub(crate) fn tracked(self, track: Rc<NodeRef<T, B>>) -> Self {
         Self {
             storage: self.storage,
             layout: self.layout,
             device: self.device,
-            requires_grad: true,
-            graph: Some(graph),
-            node: Some(node),
+            node: Some(track),
         }
     }
 
-    /// Whether this tensor requires a gradient.
-    pub fn requires_grad(&self) -> bool {
-        self.requires_grad
+    /// Enables or disables gradient tracking.
+    ///
+    /// Enabling tags this tensor as a fresh leaf in a new autograd [`Graph`].
+    /// The graph is created lazily, so no `Graph` needs to be named at the call
+    /// site; combining tensors from different graphs merges their graphs.
+    pub fn requires_grad(mut self, on: bool) -> Self {
+        if on && self.node.is_none() {
+            let graph = Graph::new();
+            self = graph.track_leaf(self);
+        } else if !on {
+            self.node = None;
+        }
+        self
+    }
+
+    /// Whether this tensor is tracked by an autograd graph.
+    pub fn is_tracked(&self) -> bool {
+        self.node.is_some()
     }
 }
 
 impl<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>> Tensor<T, B> {
     /// Runs reverse-mode backpropagation from this tensor.
     pub fn backward(&self) -> TensorResult<()> {
-        let (graph, node) = match (&self.graph, self.node) {
-            (Some(g), Some(n)) => (g.clone(), n),
-            _ => return Err(TensorError::NotTracked),
+        let Some(node) = &self.node else {
+            return Err(TensorError::NotTracked);
         };
-        graph.backward(node);
+        let graph = node.graph();
+        let id = node.id();
+        graph.backward(id);
         Ok(())
     }
 
     /// The gradient of this tensor, if it has been computed.
     pub fn grad(&self) -> Option<Tensor<T, B>> {
-        let graph = self.graph.as_ref()?;
-        let node = self.node?;
-        graph.grad(node)
+        let node = self.node.as_ref()?;
+        let graph = node.graph();
+        let id = node.id();
+        graph.grad(id)
     }
 }
 
@@ -327,9 +337,9 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
     /// Returns the graph node id for this tensor, materializing it as a
     /// constant leaf in `graph` if it is not already tracked.
     fn ensure_node(&self, graph: &Graph<T, B>) -> NodeId {
-        match self.node {
-            Some(n) => n,
-            None => graph.record(Op::Leaf, self.clone()).node.unwrap(),
+        match &self.node {
+            Some(n) => n.id(),
+            None => graph.record(Op::Leaf, self.clone()).node.unwrap().id(),
         }
     }
 
@@ -343,9 +353,9 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
         if !recording() {
             return result;
         }
-        let graph = match (&self.graph, &other.graph) {
-            (Some(g), _) => g.clone(),
-            (None, Some(g)) => g.clone(),
+        let graph = match (&self.node, &other.node) {
+            (Some(a), _) => a.graph(),
+            (None, Some(b)) => b.graph(),
             (None, None) => return result,
         };
         let a = self.ensure_node(&graph);
@@ -358,10 +368,11 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
         if !recording() {
             return result;
         }
-        let Some(graph) = &self.graph else {
+        let Some(node) = &self.node else {
             return result;
         };
-        let a = self.ensure_node(graph);
+        let graph = node.graph();
+        let a = node.id();
         graph.record(make(a), result)
     }
 
@@ -375,10 +386,11 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
         if !recording() {
             return result;
         }
-        let Some(graph) = &self.graph else {
+        let Some(node) = &self.node else {
             return result;
         };
-        let a = self.ensure_node(graph);
+        let graph = node.graph();
+        let a = node.id();
         graph.record(make(a, axes.to_vec()), result)
     }
 

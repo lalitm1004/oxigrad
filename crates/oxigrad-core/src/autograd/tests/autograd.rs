@@ -139,3 +139,35 @@ fn mlp_backward_numerical() {
         1e-5,
     );
 }
+
+#[test]
+fn requires_grad_builder() {
+    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    assert!(x.is_tracked());
+
+    let loss = x.sigmoid().unwrap().sum(&[0]).unwrap();
+    loss.backward().unwrap();
+
+    // d sigmoid(x) / dx = sigmoid(x) * (1 - sigmoid(x))
+    let sig = |v: f64| 1.0 / (1.0 + (-v).exp());
+    let expected: Vec<f64> = [1.0, 2.0, 3.0]
+        .iter()
+        .map(|&v| sig(v) * (1.0 - sig(v)))
+        .collect();
+    let grad = x.grad().unwrap().to_vec();
+    for (a, b) in grad.iter().zip(expected) {
+        assert!((a - b).abs() < 1e-9, "{a} != {b}");
+    }
+}
+
+#[test]
+fn requires_grad_detach() {
+    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0], &[2], ())
+        .unwrap()
+        .requires_grad(true);
+    let x = x.requires_grad(false);
+    assert!(!x.is_tracked());
+    assert!(x.backward().is_err());
+}

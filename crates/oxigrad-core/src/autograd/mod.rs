@@ -66,6 +66,27 @@ pub(crate) enum Op {
     Matmul { a: NodeId, b: NodeId },
 }
 
+/// Stable identity of one graph node, shared by the tensor and its arena slot.
+///
+/// The fields are interior-mutable so [`Graph::merge`] can relocate a node in
+/// place without invalidating any tensor that holds this handle.
+pub(crate) struct NodeRef<T: Element, B: Backend<T>> {
+    graph: RefCell<Graph<T, B>>,
+    id: Cell<NodeId>,
+}
+
+impl<T: Element, B: Backend<T>> NodeRef<T, B> {
+    /// The graph this node currently lives in.
+    pub(crate) fn graph(&self) -> Graph<T, B> {
+        self.graph.borrow().clone()
+    }
+
+    /// The node id within its graph.
+    pub(crate) fn id(&self) -> NodeId {
+        self.id.get()
+    }
+}
+
 /// A node: the op, the output value, and the accumulated gradient.
 struct Node<T: Element, B: Backend<T>> {
     op: Op,
@@ -107,25 +128,35 @@ impl<T: Element, B: Backend<T>> Graph<T, B> {
         device: B::Device,
     ) -> TensorResult<Tensor<T, B>> {
         let tensor = Tensor::new(data, dims, device)?;
-        let node = self.push(Op::Leaf, tensor.clone());
-        Ok(tensor.tracked(Graph::clone(self), node))
+        let (_, track) = self.push(Op::Leaf, tensor.clone());
+        Ok(tensor.tracked(track))
     }
 
     /// Records an op, returning the tagged result tensor.
     pub(crate) fn record(&self, op: Op, value: Tensor<T, B>) -> Tensor<T, B> {
-        let node = self.push(op, value.clone());
-        value.tracked(Graph::clone(self), node)
+        let (_, track) = self.push(op, value.clone());
+        value.tracked(track)
     }
 
-    fn push(&self, op: Op, value: Tensor<T, B>) -> NodeId {
+    /// Tags an existing tensor as a fresh leaf, returning the tracked tensor.
+    pub(crate) fn track_leaf(&self, tensor: Tensor<T, B>) -> Tensor<T, B> {
+        let (_, track) = self.push(Op::Leaf, tensor.clone());
+        tensor.tracked(track)
+    }
+
+    fn push(&self, op: Op, value: Tensor<T, B>) -> (NodeId, Rc<NodeRef<T, B>>) {
         let mut data = self.data.borrow_mut();
         let id = data.nodes.len();
+        let track = Rc::new(NodeRef {
+            graph: RefCell::new(Graph::clone(self)),
+            id: Cell::new(id),
+        });
         data.nodes.push(Node {
             op,
             value,
             grad: None,
         });
-        id
+        (id, track)
     }
 }
 
