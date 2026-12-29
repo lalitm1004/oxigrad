@@ -33,9 +33,13 @@ const GRID: usize = 80;
 /// Number of frames in the GIF.
 const FRAMES: usize = 20;
 /// Total training epochs.
-const EPOCHS: usize = 400;
+const EPOCHS: usize = 1000;
 /// Image size in pixels (square).
 const SIZE: u32 = 600;
+/// Per-frame GIF delay in milliseconds.
+const FRAME_DELAY_MS: u32 = 100;
+/// How long to hold the first and last frames, in milliseconds.
+const PAUSE_MS: u32 = 2000;
 
 /// Pastel region fill colors and their darker dot counterparts.
 const REGION: [RGBColor; 3] = [
@@ -91,7 +95,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let plot_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plots");
     std::fs::create_dir_all(&plot_dir)?;
     let gif_path = plot_dir.join("decision_boundaries.gif");
-    let root = BitMapBackend::gif(&gif_path, (SIZE, SIZE), 100)?.into_drawing_area();
+    let root = BitMapBackend::gif(&gif_path, (SIZE, SIZE), FRAME_DELAY_MS)?.into_drawing_area();
 
     let grid_coords = {
         let step = 2.0 * RANGE / GRID as f64;
@@ -118,7 +122,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if epoch % frame_every == 0 || epoch == EPOCHS - 1 {
             let loss_v = loss.item().unwrap();
             render(&root, &model, &grid_coords, &coords, &labels, epoch, loss_v)?;
-            root.present()?;
+            // Hold the first and last frames for a visible pause.
+            let repeats = if epoch == 0 || epoch == EPOCHS - 1 {
+                (PAUSE_MS / FRAME_DELAY_MS) as usize
+            } else {
+                1
+            };
+            for _ in 0..repeats {
+                root.present()?;
+            }
             println!("epoch {epoch:>4}: loss = {loss_v:.4}");
         }
     }
@@ -197,8 +209,8 @@ fn render(
 
     // Frame counter in the top-right corner.
     root.draw(&Text::new(
-        format!("epoch {epoch}\nloss {loss:.4}"),
-        (SIZE as i32 - 90, 8),
+        format!("epoch {epoch} | loss {loss:.4}"),
+        (SIZE as i32 - 200, 8),
         ("sans-serif", 18).into_font().color(&BLACK),
     ))?;
 
