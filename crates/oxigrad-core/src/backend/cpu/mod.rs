@@ -472,6 +472,10 @@ impl<T: Float> FloatOps<T> for Cpu {
         map(a, al, |x| x.max(T::ZERO))
     }
 
+    fn amax(a: &Self::Storage, al: &Layout, axes: &[usize]) -> Self::Storage {
+        reduce(a, al, axes, T::NEG_INFINITY, |x, y| x.max(y))
+    }
+
     fn mean(a: &Self::Storage, al: &Layout, axes: &[usize]) -> Self::Storage {
         let dims = al.shape().dims();
         let count: usize = axes.iter().map(|&ax| dims[ax]).product();

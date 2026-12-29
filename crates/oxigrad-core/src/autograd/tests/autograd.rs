@@ -306,3 +306,118 @@ fn relu_backward_exact() {
     loss.backward().unwrap();
     assert_eq!(x.grad().unwrap().to_vec(), vec![0.0, 0.0, 1.0, 1.0]);
 }
+
+#[test]
+fn softmax_forward_stable() {
+    // Large values must not overflow; softmax of equal logits is uniform.
+    let x = Tensor::<f64, Cpu>::new(&[1000.0, 1000.0, 1000.0], &[3], ())
+        .unwrap()
+        .softmax(0)
+        .unwrap();
+    let v = x.to_vec();
+    for &e in &v {
+        assert!((e - 1.0 / 3.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn softmax_backward_numerical() {
+    let x_data = [1.0, 2.0, 3.0];
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    let w = Tensor::<f64, Cpu>::new(&[0.5, 1.5, 2.5], &[3], ()).unwrap();
+
+    let loss = x.softmax(0).unwrap().mul(&w).unwrap().sum(&[0]).unwrap();
+    loss.backward().unwrap();
+
+    let f = |t: Tensor<f64, Cpu>| {
+        t.softmax(0)
+            .unwrap()
+            .mul(&w)
+            .unwrap()
+            .sum(&[0])
+            .unwrap()
+            .item()
+            .unwrap()
+    };
+    assert_close(&x.grad().unwrap(), &numerical_grad(f, &x_data, &[3]), 1e-5);
+}
+
+#[test]
+fn log_softmax_backward_numerical() {
+    let x_data = [1.0, 2.0, 3.0];
+    let x = Tensor::<f64, Cpu>::new(&x_data, &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    let w = Tensor::<f64, Cpu>::new(&[0.5, -1.0, 2.0], &[3], ()).unwrap();
+
+    let loss = x
+        .log_softmax(0)
+        .unwrap()
+        .mul(&w)
+        .unwrap()
+        .sum(&[0])
+        .unwrap();
+    loss.backward().unwrap();
+
+    let f = |t: Tensor<f64, Cpu>| {
+        t.log_softmax(0)
+            .unwrap()
+            .mul(&w)
+            .unwrap()
+            .sum(&[0])
+            .unwrap()
+            .item()
+            .unwrap()
+    };
+    assert_close(&x.grad().unwrap(), &numerical_grad(f, &x_data, &[3]), 1e-5);
+}
+
+#[test]
+fn mse_backward_exact() {
+    let pred = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    let target = Tensor::<f64, Cpu>::new(&[4.0, 5.0, 6.0], &[3], ()).unwrap();
+
+    let loss = pred.mse(&target).unwrap();
+    loss.backward().unwrap();
+
+    // grad = 2(pred - target)/n = 2 * (-3) / 3 = -2
+    assert_eq!(pred.grad().unwrap().to_vec(), vec![-2.0, -2.0, -2.0]);
+}
+
+#[test]
+fn cross_entropy_backward_exact() {
+    let logits = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3], ())
+        .unwrap()
+        .requires_grad(true);
+    let target = Tensor::<f64, Cpu>::new(&[0.0, 1.0, 0.0, 1.0, 0.0, 0.0], &[2, 3], ()).unwrap();
+
+    let loss = logits.cross_entropy(&target).unwrap();
+    loss.backward().unwrap();
+
+    // grad = (softmax(logits) - target) / batch
+    let sm = |x: &[f64]| {
+        let m = x.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let e: Vec<f64> = x.iter().map(|&v| (v - m).exp()).collect();
+        let s: f64 = e.iter().sum();
+        e.iter().map(|&v| v / s).collect::<Vec<f64>>()
+    };
+    let s0 = sm(&[1.0, 2.0, 3.0]);
+    let s1 = sm(&[4.0, 5.0, 6.0]);
+    let expected = [
+        (s0[0]) / 2.0,
+        (s0[1] - 1.0) / 2.0,
+        (s0[2]) / 2.0,
+        (s1[0] - 1.0) / 2.0,
+        (s1[1]) / 2.0,
+        (s1[2]) / 2.0,
+    ];
+
+    let grad = logits.grad().unwrap().to_vec();
+    for (a, b) in grad.iter().zip(expected) {
+        assert!((a - b).abs() < 1e-9, "{a} != {b}");
+    }
+}

@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::{
-    autograd::{Graph, NodeId, NodeRef, OpKind, OpParams, recording},
+    autograd::{Graph, NodeId, NodeRef, OpKind, OpParams, RecordGuard, recording},
     backend::{
         Backend, CastOps, EqOps, FloatOps, FloatPredicateOps, IntegerOps, NumericOps, OrdOps,
         SelectOps, SignedOps,
@@ -807,6 +807,69 @@ impl<T: Float, B: FloatOps<T>> Tensor<T, B> {
     pub fn relu(&self) -> TensorResult<Self> {
         let result = self.unary_op(B::relu)?;
         Ok(self.record(OpKind::Relu, OpParams::None, None, result))
+    }
+
+    /// Maximum along `axes` (unrecorded; used to stabilize `softmax`).
+    pub fn amax(&self, axes: &[usize]) -> TensorResult<Self> {
+        self.reduce_op(axes, B::amax)
+    }
+
+    /// Numerically stable softmax along `axis` (a single graph node).
+    pub fn softmax(&self, axis: usize) -> TensorResult<Self> {
+        let result = {
+            let _guard = RecordGuard::disabled();
+            let dims = self.shape().dims().to_vec();
+            let max = self.amax(&[axis])?.unsqueeze(axis)?.broadcast_to(&dims)?;
+            let e = self.sub(&max)?.exp()?;
+            let sum = e.sum(&[axis])?.unsqueeze(axis)?.broadcast_to(&dims)?;
+            &e / &sum
+        };
+        Ok(self.record(OpKind::Softmax, OpParams::Axis(axis), None, result))
+    }
+
+    /// Numerically stable log-softmax along `axis` (a single graph node).
+    pub fn log_softmax(&self, axis: usize) -> TensorResult<Self> {
+        let result = {
+            let _guard = RecordGuard::disabled();
+            let dims = self.shape().dims().to_vec();
+            let max = self.amax(&[axis])?.unsqueeze(axis)?.broadcast_to(&dims)?;
+            let shifted = self.sub(&max)?;
+            let log_sum = shifted
+                .exp()?
+                .sum(&[axis])?
+                .ln()?
+                .unsqueeze(axis)?
+                .broadcast_to(&dims)?;
+            &shifted - &log_sum
+        };
+        Ok(self.record(OpKind::LogSoftmax, OpParams::Axis(axis), None, result))
+    }
+
+    /// Mean squared error against `target`, averaged over all elements.
+    pub fn mse(&self, target: &Self) -> TensorResult<Self> {
+        let result = {
+            let _guard = RecordGuard::disabled();
+            let axes: Vec<usize> = (0..self.rank()).collect();
+            let diff = self.sub(target)?;
+            (&diff * &diff).mean(&axes)?
+        };
+        Ok(self.record(OpKind::Mse, OpParams::None, Some(target), result))
+    }
+
+    /// Softmax cross-entropy between logits `self` and a one-hot or
+    /// probability distribution `target` (same shape, classes on the last
+    /// axis), averaged over the batch. Returns a scalar.
+    pub fn cross_entropy(&self, target: &Self) -> TensorResult<Self> {
+        let result = {
+            let _guard = RecordGuard::disabled();
+            let axis = self.rank() - 1;
+            let lsm = self.log_softmax(axis)?;
+            let summed = (&lsm * target).sum(&[axis])?;
+            let nll = -&summed;
+            let batch_axes: Vec<usize> = (0..axis).collect();
+            nll.mean(&batch_axes)?
+        };
+        Ok(self.record(OpKind::CrossEntropy, OpParams::None, Some(target), result))
     }
 
     pub fn mean(&self, axes: &[usize]) -> TensorResult<Self> {

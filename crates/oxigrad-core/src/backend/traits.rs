@@ -293,6 +293,9 @@ pub trait FloatOps<T: Float>: SignedOps<T> {
     /// Elementwise rectified linear unit `max(x, 0)`.
     fn relu(a: &Self::Storage, al: &Layout) -> Self::Storage;
 
+    /// Maximum along `axes`. Same contract as [`NumericOps::sum`].
+    fn amax(a: &Self::Storage, al: &Layout, axes: &[usize]) -> Self::Storage;
+
     /// Arithmetic mean along `axes`. Same contract as [`NumericOps::sum`].
     fn mean(a: &Self::Storage, al: &Layout, axes: &[usize]) -> Self::Storage;
 }

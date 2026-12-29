@@ -69,6 +69,10 @@ pub(crate) enum OpKind {
     Abs,
     Recip,
     Relu,
+    Softmax,
+    LogSoftmax,
+    Mse,
+    CrossEntropy,
     Sum,
     Mean,
     Matmul,
@@ -84,6 +88,7 @@ pub(crate) enum OpParams {
     None,
     Axes(Vec<usize>),
     Transpose(usize, usize),
+    Axis(usize),
 }
 
 /// Stable identity of one graph node, shared by the tensor and its arena slot.
@@ -362,6 +367,71 @@ fn backward_op<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>>(
             let zeros = Tensor::full(T::ZERO, x.shape().dims(), x.device().clone()).unwrap();
             let mask = x.gt(&zeros).unwrap().cast::<T>().unwrap();
             accumulate(data, inputs[0], &g * &mask);
+        }
+        OpKind::Softmax => {
+            let OpParams::Axis(axis) = params else {
+                unreachable!("Softmax requires Axis params");
+            };
+            // grad = softmax * (g - sum(g * softmax, axis)), softmax = value.
+            let gsm = g.mul(&value).unwrap();
+            let sg = gsm
+                .sum(&[axis])
+                .unwrap()
+                .unsqueeze(axis)
+                .unwrap()
+                .broadcast_to(value.shape().dims())
+                .unwrap();
+            let grad = value.mul(&g.sub(&sg).unwrap()).unwrap();
+            accumulate(data, inputs[0], grad);
+        }
+        OpKind::LogSoftmax => {
+            let OpParams::Axis(axis) = params else {
+                unreachable!("LogSoftmax requires Axis params");
+            };
+            // grad = g - softmax(x) * sum(g, axis), softmax = exp(value).
+            let sm = value.exp().unwrap();
+            let sg = g
+                .sum(&[axis])
+                .unwrap()
+                .unsqueeze(axis)
+                .unwrap()
+                .broadcast_to(value.shape().dims())
+                .unwrap();
+            let grad = g.sub(&sm.mul(&sg).unwrap()).unwrap();
+            accumulate(data, inputs[0], grad);
+        }
+        OpKind::Mse => {
+            let pred = data.nodes[inputs[0]].value.clone();
+            let target = data.nodes[inputs[1]].value.clone();
+            let n = pred.shape().size().max(1);
+            let scale = T::from_usize(2) / T::from_usize(n);
+            let diff = pred.sub(&target).unwrap();
+            let gp = g.mul(&diff).unwrap().mul_scalar(scale).unwrap();
+            accumulate(data, inputs[0], gp.clone());
+            accumulate(data, inputs[1], -gp);
+        }
+        OpKind::CrossEntropy => {
+            let logits = data.nodes[inputs[0]].value.clone();
+            let target = data.nodes[inputs[1]].value.clone();
+            let dims = logits.shape().dims().to_vec();
+            let axis = dims.len() - 1;
+            let classes = dims[axis].max(1);
+            let batch = logits.shape().size() / classes;
+            let lsm = logits.log_softmax(axis).unwrap();
+            let sm = lsm.exp().unwrap();
+            let scale = T::ONE / T::from_usize(batch.max(1));
+            let gl = g
+                .mul(&sm.sub(&target).unwrap())
+                .unwrap()
+                .mul_scalar(scale)
+                .unwrap();
+            accumulate(data, inputs[0], gl);
+            let gt = g
+                .mul(&lsm.neg().unwrap())
+                .unwrap()
+                .mul_scalar(scale)
+                .unwrap();
+            accumulate(data, inputs[1], gt);
         }
         OpKind::Sum => {
             let OpParams::Axes(axes) = params else {
