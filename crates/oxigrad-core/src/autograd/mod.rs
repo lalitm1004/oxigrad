@@ -62,6 +62,13 @@ pub(crate) enum OpKind {
     Min,
     Exp,
     Sigmoid,
+    Log,
+    Tanh,
+    Sqrt,
+    Rsqrt,
+    Abs,
+    Recip,
+    Relu,
     Sum,
     Mean,
     Matmul,
@@ -322,6 +329,39 @@ fn backward_op<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>>(
             let one_minus = value.neg().unwrap().add_scalar(T::ONE).unwrap();
             let grad = &(&g * &value) * &one_minus;
             accumulate(data, inputs[0], grad);
+        }
+        OpKind::Log => {
+            let x = data.nodes[inputs[0]].value.clone();
+            accumulate(data, inputs[0], &g / &x);
+        }
+        OpKind::Tanh => {
+            let y2 = value.mul(&value).unwrap();
+            let one_minus_y2 = y2.neg().unwrap().add_scalar(T::ONE).unwrap();
+            accumulate(data, inputs[0], &g * &one_minus_y2);
+        }
+        OpKind::Sqrt => {
+            let two_value = value.mul_scalar(T::from_usize(2)).unwrap();
+            accumulate(data, inputs[0], &g / &two_value);
+        }
+        OpKind::Rsqrt => {
+            let y3 = value.mul(&value).unwrap().mul(&value).unwrap();
+            let dy = y3.div_scalar(T::from_usize(2)).unwrap().neg().unwrap();
+            accumulate(data, inputs[0], &g * &dy);
+        }
+        OpKind::Abs => {
+            let x = data.nodes[inputs[0]].value.clone();
+            let sign = x.signum().unwrap();
+            accumulate(data, inputs[0], &g * &sign);
+        }
+        OpKind::Recip => {
+            let y2 = value.mul(&value).unwrap().neg().unwrap();
+            accumulate(data, inputs[0], &g * &y2);
+        }
+        OpKind::Relu => {
+            let x = data.nodes[inputs[0]].value.clone();
+            let zeros = Tensor::full(T::ZERO, x.shape().dims(), x.device().clone()).unwrap();
+            let mask = x.gt(&zeros).unwrap().cast::<T>().unwrap();
+            accumulate(data, inputs[0], &g * &mask);
         }
         OpKind::Sum => {
             let OpParams::Axes(axes) = params else {

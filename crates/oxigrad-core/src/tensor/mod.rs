@@ -649,7 +649,8 @@ impl<T: Signed, B: SignedOps<T>> Tensor<T, B> {
     }
 
     pub fn abs(&self) -> TensorResult<Self> {
-        self.unary_op(B::abs)
+        let result = self.unary_op(B::abs)?;
+        Ok(self.record(OpKind::Abs, OpParams::None, None, result))
     }
 
     pub fn signum(&self) -> TensorResult<Self> {
@@ -697,7 +698,8 @@ impl<T: Integer, B: IntegerOps<T>> Tensor<T, B> {
 
 impl<T: Float, B: FloatOps<T>> Tensor<T, B> {
     pub fn sqrt(&self) -> TensorResult<Self> {
-        self.unary_op(B::sqrt)
+        let result = self.unary_op(B::sqrt)?;
+        Ok(self.record(OpKind::Sqrt, OpParams::None, None, result))
     }
 
     pub fn exp(&self) -> TensorResult<Self> {
@@ -706,7 +708,8 @@ impl<T: Float, B: FloatOps<T>> Tensor<T, B> {
     }
 
     pub fn ln(&self) -> TensorResult<Self> {
-        self.unary_op(B::ln)
+        let result = self.unary_op(B::ln)?;
+        Ok(self.record(OpKind::Log, OpParams::None, None, result))
     }
 
     pub fn powi(&self, n: i32) -> TensorResult<Self> {
@@ -742,7 +745,8 @@ impl<T: Float, B: FloatOps<T>> Tensor<T, B> {
     }
 
     pub fn tanh(&self) -> TensorResult<Self> {
-        self.unary_op(B::tanh)
+        let result = self.unary_op(B::tanh)?;
+        Ok(self.record(OpKind::Tanh, OpParams::None, None, result))
     }
 
     pub fn sinh(&self) -> TensorResult<Self> {
@@ -778,7 +782,8 @@ impl<T: Float, B: FloatOps<T>> Tensor<T, B> {
     }
 
     pub fn recip(&self) -> TensorResult<Self> {
-        self.unary_op(B::recip)
+        let result = self.unary_op(B::recip)?;
+        Ok(self.record(OpKind::Recip, OpParams::None, None, result))
     }
 
     pub fn ln_1p(&self) -> TensorResult<Self> {
@@ -790,12 +795,18 @@ impl<T: Float, B: FloatOps<T>> Tensor<T, B> {
     }
 
     pub fn rsqrt(&self) -> TensorResult<Self> {
-        self.unary_op(B::rsqrt)
+        let result = self.unary_op(B::rsqrt)?;
+        Ok(self.record(OpKind::Rsqrt, OpParams::None, None, result))
     }
 
     pub fn sigmoid(&self) -> TensorResult<Self> {
         let result = self.unary_op(B::sigmoid)?;
         Ok(self.record(OpKind::Sigmoid, OpParams::None, None, result))
+    }
+
+    pub fn relu(&self) -> TensorResult<Self> {
+        let result = self.unary_op(B::relu)?;
+        Ok(self.record(OpKind::Relu, OpParams::None, None, result))
     }
 
     pub fn mean(&self, axes: &[usize]) -> TensorResult<Self> {

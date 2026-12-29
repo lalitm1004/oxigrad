@@ -468,6 +468,10 @@ impl<T: Float> FloatOps<T> for Cpu {
         map(a, al, Float::sigmoid)
     }
 
+    fn relu(a: &Self::Storage, al: &Layout) -> Self::Storage {
+        map(a, al, |x| x.max(T::ZERO))
+    }
+
     fn mean(a: &Self::Storage, al: &Layout, axes: &[usize]) -> Self::Storage {
         let dims = al.shape().dims();
         let count: usize = axes.iter().map(|&ax| dims[ax]).product();

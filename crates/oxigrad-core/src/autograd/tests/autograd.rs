@@ -33,6 +33,17 @@ fn assert_close(a: &Tensor<f64, Cpu>, b: &Tensor<f64, Cpu>, tol: f64) {
     }
 }
 
+/// Checks the gradient of a unary `op` against central differences.
+fn check_unary(op: impl Fn(&Tensor<f64, Cpu>) -> Tensor<f64, Cpu>, x_data: &[f64]) {
+    let x = Tensor::<f64, Cpu>::new(x_data, &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    let loss = op(&x).sum(&[0]).unwrap();
+    loss.backward().unwrap();
+    let f = |t: Tensor<f64, Cpu>| op(&t).sum(&[0]).unwrap().item().unwrap();
+    assert_close(&x.grad().unwrap(), &numerical_grad(f, x_data, &[3]), 1e-5);
+}
+
 #[test]
 fn mul_backward() {
     let g = Graph::<f64, Cpu>::new();
@@ -270,4 +281,28 @@ fn squeeze_unsqueeze_backward() {
     loss.backward().unwrap();
 
     assert_eq!(x.grad().unwrap().to_vec(), vec![1.0, 1.0, 1.0]);
+}
+
+#[test]
+fn unary_ops_backward_numerical() {
+    let positive = [0.5, 1.5, 2.0];
+    check_unary(|t| t.ln().unwrap(), &positive);
+    check_unary(|t| t.tanh().unwrap(), &positive);
+    check_unary(|t| t.sqrt().unwrap(), &positive);
+    check_unary(|t| t.rsqrt().unwrap(), &positive);
+    check_unary(|t| t.recip().unwrap(), &positive);
+
+    let mixed = [0.5, -1.5, 2.0];
+    check_unary(|t| t.abs().unwrap(), &mixed);
+    check_unary(|t| t.relu().unwrap(), &mixed);
+}
+
+#[test]
+fn relu_backward_exact() {
+    let x = Tensor::<f64, Cpu>::new(&[-1.0, 0.0, 2.0, 3.0], &[4], ())
+        .unwrap()
+        .requires_grad(true);
+    let loss = x.relu().unwrap().sum(&[0]).unwrap();
+    loss.backward().unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![0.0, 0.0, 1.0, 1.0]);
 }
