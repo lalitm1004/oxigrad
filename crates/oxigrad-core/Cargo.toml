@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+rand = "0.8"
 rayon = "1.0.0"
 thiserror = "2.0.0"
 
@@ -45,3 +46,7 @@ path = "examples/tensor/comparisons.rs"
 [[example]]
 name = "tensor_autograd"
 path = "examples/tensor/autograd.rs"
+
+[[example]]
+name = "train_mlp"
+path = "examples/tensor/train_mlp.rs"

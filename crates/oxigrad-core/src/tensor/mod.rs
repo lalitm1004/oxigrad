@@ -95,6 +95,18 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
     pub fn is_tracked(&self) -> bool {
         self.node.is_some()
     }
+
+    /// Returns an untracked clone: same data, no autograd node. Used by
+    /// optimizers to move a parameter to its updated value without carrying the
+    /// old computation graph forward.
+    pub fn detach(&self) -> Self {
+        Self {
+            storage: Arc::clone(&self.storage),
+            layout: self.layout.clone(),
+            device: self.device.clone(),
+            node: None,
+        }
+    }
 }
 
 impl<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>> Tensor<T, B> {
