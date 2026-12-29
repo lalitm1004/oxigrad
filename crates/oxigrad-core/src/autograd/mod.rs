@@ -87,11 +87,12 @@ impl<T: Element, B: Backend<T>> NodeRef<T, B> {
     }
 }
 
-/// A node: the op, the output value, and the accumulated gradient.
+/// A node: the op, the output value, the accumulated gradient, and its handle.
 struct Node<T: Element, B: Backend<T>> {
     op: Op,
     value: Tensor<T, B>,
     grad: Option<Tensor<T, B>>,
+    track: Rc<NodeRef<T, B>>,
 }
 
 /// The shared, mutable graph data.
@@ -155,8 +156,37 @@ impl<T: Element, B: Backend<T>> Graph<T, B> {
             op,
             value,
             grad: None,
+            track: track.clone(),
         });
         (id, track)
+    }
+
+    /// Whether `self` and `other` share the same underlying graph data.
+    pub(crate) fn same(&self, other: &Graph<T, B>) -> bool {
+        Rc::ptr_eq(&self.data, &other.data)
+    }
+
+    /// The number of nodes in the graph.
+    pub(crate) fn len(&self) -> usize {
+        self.data.borrow().nodes.len()
+    }
+
+    /// Merges `other` into `self`, relocating every node of `other` and
+    /// rewriting its handle so tensors that referenced `other` keep pointing at
+    /// the right node. `other` is left empty.
+    pub(crate) fn merge(&self, other: &Graph<T, B>) {
+        if Rc::ptr_eq(&self.data, &other.data) {
+            return;
+        }
+        let mut moved = std::mem::take(&mut other.data.borrow_mut().nodes);
+        let mut target = self.data.borrow_mut();
+        let offset = target.nodes.len();
+        for (i, mut node) in moved.drain(..).enumerate() {
+            remap(&mut node.op, offset);
+            node.track.id.set(offset + i);
+            node.track.graph.replace(Graph::clone(self));
+            target.nodes.push(node);
+        }
     }
 }
 
@@ -324,6 +354,32 @@ fn expand<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>>(
         result = result.unsqueeze(ax).unwrap();
     }
     result.broadcast_to(target).unwrap()
+}
+
+/// Adds `offset` to every node id referenced by `op`, used when relocating a
+/// node between graphs.
+fn remap(op: &mut Op, offset: NodeId) {
+    let bump = |id: &mut NodeId| *id += offset;
+    match op {
+        Op::Leaf => {}
+        Op::Add { a, b }
+        | Op::Sub { a, b }
+        | Op::Mul { a, b }
+        | Op::Div { a, b }
+        | Op::Max { a, b }
+        | Op::Min { a, b }
+        | Op::Matmul { a, b } => {
+            bump(a);
+            bump(b);
+        }
+        Op::Neg { a }
+        | Op::Exp { a }
+        | Op::Sigmoid { a }
+        | Op::Sum { a, .. }
+        | Op::Mean { a, .. } => {
+            bump(a);
+        }
+    }
 }
 
 #[cfg(test)]

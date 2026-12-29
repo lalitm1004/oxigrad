@@ -354,7 +354,20 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
             return result;
         }
         let graph = match (&self.node, &other.node) {
-            (Some(a), _) => a.graph(),
+            (Some(a), Some(b)) => {
+                let ga = a.graph();
+                let gb = b.graph();
+                if ga.same(&gb) {
+                    ga
+                } else if ga.len() >= gb.len() {
+                    ga.merge(&gb);
+                    ga
+                } else {
+                    gb.merge(&ga);
+                    gb
+                }
+            }
+            (Some(a), None) => a.graph(),
             (None, Some(b)) => b.graph(),
             (None, None) => return result,
         };

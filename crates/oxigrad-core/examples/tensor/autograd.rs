@@ -1,15 +1,19 @@
-//! Reverse-mode autograd: build a graph, run a forward pass, then backprop.
+//! Reverse-mode autograd: mark leaves with `requires_grad(true)`, run a
+//! forward pass, then backprop. No `Graph` is named at the call site: each
+//! leaf gets its own graph lazily, and combining tensors merges their graphs.
 
-use oxigrad_core::autograd::Graph;
 use oxigrad_core::backend::cpu::Cpu;
 use oxigrad_core::tensor::Tensor;
 
 fn main() {
-    let graph = Graph::<f32, Cpu>::new();
-
-    // Tracked leaves: these get gradients.
-    let x = graph.leaf(&[1.0, 2.0, 3.0], &[3], ()).unwrap();
-    let w = graph.leaf(&[4.0, 5.0, 6.0], &[3], ()).unwrap();
+    // Tracked leaves: these get gradients. Note the independent graphs: `x`
+    // and `w` each created their own graph, merged on the first op.
+    let x = Tensor::<f32, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    let w = Tensor::<f32, Cpu>::new(&[4.0, 5.0, 6.0], &[3], ())
+        .unwrap()
+        .requires_grad(true);
 
     // Forward: y = x * w, then loss = sum(y).
     let y = x.mul(&w).unwrap();
@@ -28,8 +32,9 @@ fn main() {
 
     // A one-layer "network": y = relu(x @ w + b), loss = sum(y).
     // Weights chosen so the ReLU is active for both hidden units.
-    let g2 = Graph::<f32, Cpu>::new();
-    let x2 = g2.leaf(&[1.0, 2.0, 0.5], &[1, 3], ()).unwrap();
+    let x2 = Tensor::<f32, Cpu>::new(&[1.0, 2.0, 0.5], &[1, 3], ())
+        .unwrap()
+        .requires_grad(true);
     let w1 = Tensor::new(&[0.5, 0.3, 0.8, 0.1, 0.4, 0.2], &[3, 2], ()).unwrap();
     let b1 = Tensor::new(&[0.1, 0.1], &[2], ()).unwrap();
     let zeros = Tensor::new(&[0.0, 0.0], &[2], ()).unwrap();

@@ -171,3 +171,54 @@ fn requires_grad_detach() {
     assert!(!x.is_tracked());
     assert!(x.backward().is_err());
 }
+
+#[test]
+fn independent_graphs_compose() {
+    // Two leaves created independently (each in its own graph) must merge so
+    // gradients reach BOTH.
+    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    let w = Tensor::<f64, Cpu>::new(&[0.5, -1.0, 2.0], &[3], ())
+        .unwrap()
+        .requires_grad(true);
+
+    let loss = x.mul(&w).unwrap().sum(&[0]).unwrap();
+    loss.backward().unwrap();
+
+    assert_eq!(x.grad().unwrap().to_vec(), vec![0.5, -1.0, 2.0]);
+    assert_eq!(w.grad().unwrap().to_vec(), vec![1.0, 2.0, 3.0]);
+}
+
+#[test]
+fn independent_graphs_compose_uneven() {
+    // `w` has a pre-existing chain (its graph is larger), so the merge must
+    // relocate `x`'s fresh leaf into `w`'s graph and still flow gradients
+    // through the chain.
+    let w = Tensor::<f64, Cpu>::new(&[0.5, -1.0, 2.0], &[3], ())
+        .unwrap()
+        .requires_grad(true);
+    let w_processed = w.sigmoid().unwrap();
+    let x = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0], &[3], ())
+        .unwrap()
+        .requires_grad(true);
+
+    let loss = x.mul(&w_processed).unwrap().sum(&[0]).unwrap();
+    loss.backward().unwrap();
+
+    let sig = |v: f64| 1.0 / (1.0 + (-v).exp());
+    // dL/dw = x * sigmoid'(w); dL/dx = sigmoid(w)
+    let expected_w: Vec<f64> = [0.5, -1.0, 2.0]
+        .iter()
+        .zip([1.0, 2.0, 3.0])
+        .map(|(&wv, xv)| xv * sig(wv) * (1.0 - sig(wv)))
+        .collect();
+    let expected_x: Vec<f64> = [0.5, -1.0, 2.0].iter().map(|&wv| sig(wv)).collect();
+
+    for (a, b) in w.grad().unwrap().to_vec().iter().zip(expected_w) {
+        assert!((a - b).abs() < 1e-9, "{a} != {b}");
+    }
+    for (a, b) in x.grad().unwrap().to_vec().iter().zip(expected_x) {
+        assert!((a - b).abs() < 1e-9, "{a} != {b}");
+    }
+}
