@@ -157,6 +157,40 @@ impl Layout {
         })
     }
 
+    /// Reorders axes according to the permutation `axes`, where `axes[i]` is
+    /// the source axis that becomes output axis `i`. Pure view, no movement.
+    pub fn permute(&self, axes: &[usize]) -> LayoutResult<Self> {
+        let rank = self.rank();
+        if axes.len() != rank {
+            return Err(LayoutError::InvalidPermutation {
+                axes: axes.to_vec(),
+            });
+        }
+        let mut seen = vec![false; rank];
+        for &ax in axes {
+            if ax >= rank || seen[ax] {
+                return Err(LayoutError::InvalidPermutation {
+                    axes: axes.to_vec(),
+                });
+            }
+            seen[ax] = true;
+        }
+
+        let dims = self.shape.dims();
+        let mut new_dims = Vec::with_capacity(rank);
+        let mut new_strides = Vec::with_capacity(rank);
+        for &ax in axes {
+            new_dims.push(dims[ax]);
+            new_strides.push(self.strides[ax]);
+        }
+
+        Ok(Self {
+            shape: Shape::new(new_dims)?,
+            strides: new_strides,
+            offset: self.offset,
+        })
+    }
+
     /// Slices `len` elements along `axis`, starting at `start`.
     ///
     /// Returns [`LayoutError::BadAxis`] if `axis` is out of bounds, or

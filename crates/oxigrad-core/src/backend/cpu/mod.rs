@@ -468,6 +468,26 @@ impl<T: Float> FloatOps<T> for Cpu {
         map(a, al, Float::sigmoid)
     }
 
+    fn relu(a: &Self::Storage, al: &Layout) -> Self::Storage {
+        map(a, al, |x| x.max(T::ZERO))
+    }
+
+    fn silu(a: &Self::Storage, al: &Layout) -> Self::Storage {
+        map(a, al, |x| x * x.sigmoid())
+    }
+
+    fn leaky_relu(a: &Self::Storage, al: &Layout, alpha: T) -> Self::Storage {
+        map(a, al, |x| if x > T::ZERO { x } else { x * alpha })
+    }
+
+    fn elu(a: &Self::Storage, al: &Layout, alpha: T) -> Self::Storage {
+        map(a, al, |x| if x > T::ZERO { x } else { alpha * x.exp_m1() })
+    }
+
+    fn amax(a: &Self::Storage, al: &Layout, axes: &[usize]) -> Self::Storage {
+        reduce(a, al, axes, T::NEG_INFINITY, |x, y| x.max(y))
+    }
+
     fn mean(a: &Self::Storage, al: &Layout, axes: &[usize]) -> Self::Storage {
         let dims = al.shape().dims();
         let count: usize = axes.iter().map(|&ax| dims[ax]).product();

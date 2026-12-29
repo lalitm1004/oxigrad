@@ -45,6 +45,10 @@ pub enum LayoutError {
     #[error("cannot reshape from {from} to {to} elements")]
     ReshapeSizeMismatch { from: usize, to: usize },
 
+    /// A permutation did not reorder every axis exactly once.
+    #[error("invalid permutation {axes:?}")]
+    InvalidPermutation { axes: Vec<usize> },
+
     /// An index tuple had the wrong length for the layout's rank.
     #[error("index rank {actual} does not match expected rank {expected}")]
     BadIndexRank { expected: usize, actual: usize },

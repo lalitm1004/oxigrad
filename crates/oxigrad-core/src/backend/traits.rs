@@ -290,6 +290,22 @@ pub trait FloatOps<T: Float>: SignedOps<T> {
     /// Elementwise logistic sigmoid `1 / (1 + exp(-x))`.
     fn sigmoid(a: &Self::Storage, al: &Layout) -> Self::Storage;
 
+    /// Elementwise rectified linear unit `max(x, 0)`.
+    fn relu(a: &Self::Storage, al: &Layout) -> Self::Storage;
+
+    /// Elementwise `x * sigmoid(x)` (SiLU / Swish).
+    fn silu(a: &Self::Storage, al: &Layout) -> Self::Storage;
+
+    /// Elementwise leaky ReLU: `x` for positive inputs, `alpha * x` otherwise.
+    fn leaky_relu(a: &Self::Storage, al: &Layout, alpha: T) -> Self::Storage;
+
+    /// Elementwise ELU: `x` for positive inputs, `alpha * (exp(x) - 1)`
+    /// otherwise.
+    fn elu(a: &Self::Storage, al: &Layout, alpha: T) -> Self::Storage;
+
+    /// Maximum along `axes`. Same contract as [`NumericOps::sum`].
+    fn amax(a: &Self::Storage, al: &Layout, axes: &[usize]) -> Self::Storage;
+
     /// Arithmetic mean along `axes`. Same contract as [`NumericOps::sum`].
     fn mean(a: &Self::Storage, al: &Layout, axes: &[usize]) -> Self::Storage;
 }

@@ -217,6 +217,10 @@ macro_rules! impl_float {
                 const NEG_INFINITY: Self = <$ty>::NEG_INFINITY;
                 const NAN: Self = <$ty>::NAN;
 
+                fn from_f64(n: f64) -> Self {
+                    n as $ty
+                }
+
                 fn sqrt(self) -> Self {
                     self.sqrt()
                 }

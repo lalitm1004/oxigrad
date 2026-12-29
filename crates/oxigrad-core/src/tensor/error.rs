@@ -39,6 +39,14 @@ pub enum TensorError {
     #[error("matmul batch dimensions differ: {a:?} vs {b:?}")]
     MatmulBatch { a: Vec<usize>, b: Vec<usize> },
 
+    /// Concatenation requires shapes that match except along the concat axis.
+    #[error("cannot concat shapes {a:?} and {b:?} along axis {axis}")]
+    ConcatShape {
+        a: Vec<usize>,
+        b: Vec<usize>,
+        axis: usize,
+    },
+
     /// An autograd operation was requested on an untracked tensor.
     #[error("tensor is not tracked by an autograd graph")]
     NotTracked,

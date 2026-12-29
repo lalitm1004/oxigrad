@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::{
-    autograd::{Graph, NodeId, NodeRef, Op, recording},
+    autograd::{Graph, NodeId, NodeRef, OpKind, OpParams, RecordGuard, recording},
     backend::{
         Backend, CastOps, EqOps, FloatOps, FloatPredicateOps, IntegerOps, NumericOps, OrdOps,
         SelectOps, SignedOps,
@@ -229,11 +229,89 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
 
     /// Swaps two axes (a transpose). Pure view, no data movement.
     pub fn transpose(&self, a: usize, b: usize) -> Result<Self, TensorError> {
-        Ok(Self::from_parts(
+        let result = Self::from_parts(
             Arc::clone(&self.storage),
             self.layout.transpose(a, b)?,
             self.device.clone(),
+        );
+        Ok(self.record(OpKind::Transpose, OpParams::Transpose(a, b), &[], result))
+    }
+
+    /// Reorders axes by the permutation `axes`. Pure view, no data movement.
+    pub fn permute(&self, axes: &[usize]) -> Result<Self, TensorError> {
+        let result = Self::from_parts(
+            Arc::clone(&self.storage),
+            self.layout.permute(axes)?,
+            self.device.clone(),
+        );
+        Ok(self.record(
+            OpKind::Permute,
+            OpParams::Permute(axes.to_vec()),
+            &[],
+            result,
         ))
+    }
+
+    /// Flattens to a 1-D tensor. Equivalent to `reshape(&[size])`.
+    pub fn flatten(&self) -> Result<Self, TensorError> {
+        self.reshape(&[self.shape().size()])
+    }
+
+    /// Concatenates `self` and `other` along `axis`. All other axes must
+    /// match. This is a copy, not a view.
+    pub fn concat(&self, other: &Self, axis: usize) -> Result<Self, TensorError> {
+        self.check_same_device(other)?;
+        let ad = self.layout.shape().dims();
+        let bd = other.layout.shape().dims();
+        let rank = ad.len();
+        if rank != bd.len() || axis >= rank {
+            return Err(TensorError::ConcatShape {
+                a: ad.to_vec(),
+                b: bd.to_vec(),
+                axis,
+            });
+        }
+        for i in 0..rank {
+            if i != axis && ad[i] != bd[i] {
+                return Err(TensorError::ConcatShape {
+                    a: ad.to_vec(),
+                    b: bd.to_vec(),
+                    axis,
+                });
+            }
+        }
+
+        let a_vec = self.to_vec();
+        let b_vec = other.to_vec();
+
+        let mut out_dims = ad.to_vec();
+        out_dims[axis] = ad[axis] + bd[axis];
+        let inner: usize = out_dims[axis + 1..].iter().product();
+        let a_axis = ad[axis];
+        let out_axis = out_dims[axis];
+        let out_size: usize = out_dims.iter().product();
+
+        let mut out = Vec::with_capacity(out_size);
+        for idx in 0..out_size {
+            let inner_idx = idx % inner;
+            let axis_idx = (idx / inner) % out_axis;
+            let outer_idx = idx / (inner * out_axis);
+            let (src, src_axis_size, src_axis_idx) = if axis_idx < a_axis {
+                (&a_vec, a_axis, axis_idx)
+            } else {
+                (&b_vec, bd[axis], axis_idx - a_axis)
+            };
+            let src_idx = outer_idx * (src_axis_size * inner) + src_axis_idx * inner + inner_idx;
+            out.push(src[src_idx]);
+        }
+
+        let out_layout = Layout::contiguous(Shape::new(out_dims)?)?;
+        let result = Self::from_parts(
+            Arc::new(B::from_slice(&out, &self.device)),
+            out_layout,
+            self.device.clone(),
+        );
+        Ok(self.record(OpKind::Concat, OpParams::Axis(axis), &[other], result))
     }
 
     /// Slices `len` elements along `axis`, starting at `start`. Pure view.
@@ -247,42 +325,37 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
 
     /// Removes every size-1 axis. Pure view.
     pub fn squeeze(&self) -> Result<Self, TensorError> {
-        Ok(Self::from_parts(
+        let result = Self::from_parts(
             Arc::clone(&self.storage),
             self.layout.squeeze()?,
             self.device.clone(),
-        ))
+        );
+        Ok(self.record(OpKind::Squeeze, OpParams::None, &[], result))
     }
 
     /// Inserts a size-1 axis at `axis`. Pure view.
     pub fn unsqueeze(&self, axis: usize) -> Result<Self, TensorError> {
-        Ok(Self::from_parts(
+        let result = Self::from_parts(
             Arc::clone(&self.storage),
             self.layout.unsqueeze(axis)?,
             self.device.clone(),
-        ))
+        );
+        Ok(self.record(OpKind::Unsqueeze, OpParams::None, &[], result))
     }
 
     /// Reshapes to `dims`. If the current layout is not contiguous, this
     /// compacts first — the one place a "view" op can silently cost a copy.
     pub fn reshape(&self, dims: &[usize]) -> Result<Self, TensorError> {
-        match self.layout.reshape(dims.to_vec()) {
-            Ok(layout) => Ok(Self::from_parts(
-                Arc::clone(&self.storage),
-                layout,
-                self.device.clone(),
-            )),
+        let result = match self.layout.reshape(dims.to_vec()) {
+            Ok(layout) => Self::from_parts(Arc::clone(&self.storage), layout, self.device.clone()),
             Err(crate::layout::LayoutError::NotContiguous) => {
                 let compacted = B::compact(&self.storage, &self.layout);
                 let new_layout = Layout::contiguous(Shape::new(dims.to_vec())?)?;
-                Ok(Self::from_parts(
-                    Arc::new(compacted),
-                    new_layout,
-                    self.device.clone(),
-                ))
+                Self::from_parts(Arc::new(compacted), new_layout, self.device.clone())
             }
-            Err(e) => Err(e.into()),
-        }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(self.record(OpKind::Reshape, OpParams::None, &[], result))
     }
 
     /// Casts every element from `T` to `U`, producing a `Tensor<U, B>`.
@@ -339,72 +412,48 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
     fn ensure_node(&self, graph: &Graph<T, B>) -> NodeId {
         match &self.node {
             Some(n) => n.id(),
-            None => graph.record(Op::Leaf, self.clone()).node.unwrap().id(),
+            None => graph
+                .record(OpKind::Leaf, OpParams::None, Vec::new(), self.clone())
+                .node
+                .unwrap()
+                .id(),
         }
     }
 
-    /// Records a binary op, tagging the result if any input is tracked.
-    fn record_binary(
-        &self,
-        other: &Self,
-        result: Self,
-        make: impl Fn(NodeId, NodeId) -> Op,
-    ) -> Self {
+    /// Records an op over `self` and `extra` inputs, tagging `result` if any
+    /// input is tracked. The graphs of tracked inputs are merged into the
+    /// largest before recording; untracked inputs are materialized as leaves.
+    fn record(&self, kind: OpKind, params: OpParams<T>, extra: &[&Self], result: Self) -> Self {
         if !recording() {
             return result;
         }
-        let graph = match (&self.node, &other.node) {
-            (Some(a), Some(b)) => {
-                let ga = a.graph();
-                let gb = b.graph();
-                if ga.same(&gb) {
-                    ga
-                } else if ga.len() >= gb.len() {
-                    ga.merge(&gb);
-                    ga
-                } else {
-                    gb.merge(&ga);
-                    gb
-                }
+        let mut graph: Option<Graph<T, B>> = None;
+        for t in std::iter::once(self).chain(extra.iter().copied()) {
+            if let Some(node) = &t.node {
+                let g = node.graph();
+                graph = match graph {
+                    None => Some(g),
+                    Some(prev) if prev.same(&g) => Some(prev),
+                    Some(prev) if prev.len() >= g.len() => {
+                        prev.merge(&g);
+                        Some(prev)
+                    }
+                    Some(prev) => {
+                        g.merge(&prev);
+                        Some(g)
+                    }
+                };
             }
-            (Some(a), None) => a.graph(),
-            (None, Some(b)) => b.graph(),
-            (None, None) => return result,
-        };
-        let a = self.ensure_node(&graph);
-        let b = other.ensure_node(&graph);
-        graph.record(make(a, b), result)
-    }
-
-    /// Records a unary op, tagging the result if `self` is tracked.
-    fn record_unary(&self, result: Self, make: impl Fn(NodeId) -> Op) -> Self {
-        if !recording() {
-            return result;
         }
-        let Some(node) = &self.node else {
+        let Some(graph) = graph else {
             return result;
         };
-        let graph = node.graph();
-        let a = node.id();
-        graph.record(make(a), result)
-    }
-
-    /// Records a reduction op, tagging the result if `self` is tracked.
-    fn record_reduce(
-        &self,
-        axes: &[usize],
-        result: Self,
-        make: impl Fn(NodeId, Vec<usize>) -> Op,
-    ) -> Self {
-        if !recording() {
-            return result;
+        let mut inputs = Vec::with_capacity(1 + extra.len());
+        inputs.push(self.ensure_node(&graph));
+        for t in extra {
+            inputs.push(t.ensure_node(&graph));
         }
-        let Some(node) = &self.node else {
-            return result;
-        };
-        let graph = node.graph();
-        let a = node.id();
-        graph.record(make(a, axes.to_vec()), result)
+        graph.record(kind, params, inputs, result)
     }
 
     /// Shared driver for a binary op: broadcast, run the backend, wrap.
@@ -488,22 +537,22 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
 impl<T: Numeric, B: NumericOps<T>> Tensor<T, B> {
     pub fn add(&self, other: &Self) -> TensorResult<Self> {
         let result = self.binary_op(other, B::add)?;
-        Ok(self.record_binary(other, result, |a, b| Op::Add { a, b }))
+        Ok(self.record(OpKind::Add, OpParams::None, &[other], result))
     }
 
     pub fn sub(&self, other: &Self) -> TensorResult<Self> {
         let result = self.binary_op(other, B::sub)?;
-        Ok(self.record_binary(other, result, |a, b| Op::Sub { a, b }))
+        Ok(self.record(OpKind::Sub, OpParams::None, &[other], result))
     }
 
     pub fn mul(&self, other: &Self) -> TensorResult<Self> {
         let result = self.binary_op(other, B::mul)?;
-        Ok(self.record_binary(other, result, |a, b| Op::Mul { a, b }))
+        Ok(self.record(OpKind::Mul, OpParams::None, &[other], result))
     }
 
     pub fn div(&self, other: &Self) -> TensorResult<Self> {
         let result = self.binary_op(other, B::div)?;
-        Ok(self.record_binary(other, result, |a, b| Op::Div { a, b }))
+        Ok(self.record(OpKind::Div, OpParams::None, &[other], result))
     }
 
     pub fn rem(&self, other: &Self) -> TensorResult<Self> {
@@ -512,47 +561,49 @@ impl<T: Numeric, B: NumericOps<T>> Tensor<T, B> {
 
     pub fn min(&self, other: &Self) -> TensorResult<Self> {
         let result = self.binary_op(other, B::min)?;
-        Ok(self.record_binary(other, result, |a, b| Op::Min { a, b }))
+        Ok(self.record(OpKind::Min, OpParams::None, &[other], result))
     }
 
     pub fn max(&self, other: &Self) -> TensorResult<Self> {
         let result = self.binary_op(other, B::max)?;
-        Ok(self.record_binary(other, result, |a, b| Op::Max { a, b }))
+        Ok(self.record(OpKind::Max, OpParams::None, &[other], result))
     }
 
     pub fn clamp(&self, lo: T, hi: T) -> TensorResult<Self> {
         let storage = B::clamp(&self.storage, &self.layout, lo, hi);
         let out_layout = Layout::contiguous(self.layout.shape().clone())?;
-        Ok(Self::from_parts(
-            Arc::new(storage),
-            out_layout,
-            self.device.clone(),
-        ))
+        let result = Self::from_parts(Arc::new(storage), out_layout, self.device.clone());
+        Ok(self.record(OpKind::Clamp, OpParams::Scalar2(lo, hi), &[], result))
     }
 
     pub fn add_scalar(&self, s: T) -> TensorResult<Self> {
-        self.scalar_unary(s, |a, al, s| B::add_scalar(a, al, s))
+        let result = self.scalar_unary(s, |a, al, s| B::add_scalar(a, al, s))?;
+        Ok(self.record(OpKind::AddScalar, OpParams::None, &[], result))
     }
 
     pub fn sub_scalar(&self, s: T) -> TensorResult<Self> {
-        self.scalar_unary(s, |a, al, s| B::sub_scalar(a, al, s))
+        let result = self.scalar_unary(s, |a, al, s| B::sub_scalar(a, al, s))?;
+        Ok(self.record(OpKind::SubScalar, OpParams::None, &[], result))
     }
 
     pub fn mul_scalar(&self, s: T) -> TensorResult<Self> {
-        self.scalar_unary(s, |a, al, s| B::mul_scalar(a, al, s))
+        let result = self.scalar_unary(s, |a, al, s| B::mul_scalar(a, al, s))?;
+        Ok(self.record(OpKind::MulScalar, OpParams::Scalar(s), &[], result))
     }
 
     pub fn div_scalar(&self, s: T) -> TensorResult<Self> {
-        self.scalar_unary(s, |a, al, s| B::div_scalar(a, al, s))
+        let result = self.scalar_unary(s, |a, al, s| B::div_scalar(a, al, s))?;
+        Ok(self.record(OpKind::DivScalar, OpParams::Scalar(s), &[], result))
     }
 
     pub fn sum(&self, axes: &[usize]) -> TensorResult<Self> {
         let result = self.reduce_op(axes, B::sum)?;
-        Ok(self.record_reduce(axes, result, |a, ax| Op::Sum { a, axes: ax }))
+        Ok(self.record(OpKind::Sum, OpParams::Axes(axes.to_vec()), &[], result))
     }
 
     pub fn prod(&self, axes: &[usize]) -> TensorResult<Self> {
-        self.reduce_op(axes, B::prod)
+        let result = self.reduce_op(axes, B::prod)?;
+        Ok(self.record(OpKind::Prod, OpParams::Axes(axes.to_vec()), &[], result))
     }
 
     pub fn matmul(&self, other: &Self) -> TensorResult<Self> {
@@ -585,7 +636,7 @@ impl<T: Numeric, B: NumericOps<T>> Tensor<T, B> {
         let storage = B::matmul(&self.storage, &self.layout, &other.storage, &other.layout);
         let out_layout = Layout::contiguous(Shape::new(out_dims)?)?;
         let result = Self::from_parts(Arc::new(storage), out_layout, self.device.clone());
-        Ok(self.record_binary(other, result, |a, b| Op::Matmul { a, b }))
+        Ok(self.record(OpKind::Matmul, OpParams::None, &[other], result))
     }
 
     /// In-place `self += other`. `other` must broadcast onto `self`'s shape.
@@ -673,15 +724,17 @@ impl<T: Numeric, B: NumericOps<T>> Tensor<T, B> {
 impl<T: Signed, B: SignedOps<T>> Tensor<T, B> {
     pub fn neg(&self) -> TensorResult<Self> {
         let result = self.unary_op(B::neg)?;
-        Ok(self.record_unary(result, |a| Op::Neg { a }))
+        Ok(self.record(OpKind::Neg, OpParams::None, &[], result))
     }
 
     pub fn abs(&self) -> TensorResult<Self> {
-        self.unary_op(B::abs)
+        let result = self.unary_op(B::abs)?;
+        Ok(self.record(OpKind::Abs, OpParams::None, &[], result))
     }
 
     pub fn signum(&self) -> TensorResult<Self> {
-        self.unary_op(B::signum)
+        let result = self.unary_op(B::signum)?;
+        Ok(self.record(OpKind::Signum, OpParams::None, &[], result))
     }
 }
 
@@ -725,105 +778,209 @@ impl<T: Integer, B: IntegerOps<T>> Tensor<T, B> {
 
 impl<T: Float, B: FloatOps<T>> Tensor<T, B> {
     pub fn sqrt(&self) -> TensorResult<Self> {
-        self.unary_op(B::sqrt)
+        let result = self.unary_op(B::sqrt)?;
+        Ok(self.record(OpKind::Sqrt, OpParams::None, &[], result))
     }
 
     pub fn exp(&self) -> TensorResult<Self> {
         let result = self.unary_op(B::exp)?;
-        Ok(self.record_unary(result, |a| Op::Exp { a }))
+        Ok(self.record(OpKind::Exp, OpParams::None, &[], result))
     }
 
     pub fn ln(&self) -> TensorResult<Self> {
-        self.unary_op(B::ln)
+        let result = self.unary_op(B::ln)?;
+        Ok(self.record(OpKind::Log, OpParams::None, &[], result))
     }
 
     pub fn powi(&self, n: i32) -> TensorResult<Self> {
         let storage = B::powi(&self.storage, &self.layout, n);
         let out_layout = Layout::contiguous(self.layout.shape().clone())?;
-        Ok(Self::from_parts(
-            Arc::new(storage),
-            out_layout,
-            self.device.clone(),
+        let result = Self::from_parts(Arc::new(storage), out_layout, self.device.clone());
+        Ok(self.record(
+            OpKind::Pow,
+            OpParams::Scalar(T::from_f64(n as f64)),
+            &[],
+            result,
         ))
     }
 
     pub fn powf(&self, n: T) -> TensorResult<Self> {
         let storage = B::powf(&self.storage, &self.layout, n);
         let out_layout = Layout::contiguous(self.layout.shape().clone())?;
-        Ok(Self::from_parts(
-            Arc::new(storage),
-            out_layout,
-            self.device.clone(),
-        ))
+        let result = Self::from_parts(Arc::new(storage), out_layout, self.device.clone());
+        Ok(self.record(OpKind::Pow, OpParams::Scalar(n), &[], result))
     }
 
     pub fn floor(&self) -> TensorResult<Self> {
-        self.unary_op(B::floor)
+        let result = self.unary_op(B::floor)?;
+        Ok(self.record(OpKind::Floor, OpParams::None, &[], result))
     }
 
     pub fn ceil(&self) -> TensorResult<Self> {
-        self.unary_op(B::ceil)
+        let result = self.unary_op(B::ceil)?;
+        Ok(self.record(OpKind::Ceil, OpParams::None, &[], result))
     }
 
     pub fn round(&self) -> TensorResult<Self> {
-        self.unary_op(B::round)
+        let result = self.unary_op(B::round)?;
+        Ok(self.record(OpKind::Round, OpParams::None, &[], result))
     }
 
     pub fn tanh(&self) -> TensorResult<Self> {
-        self.unary_op(B::tanh)
+        let result = self.unary_op(B::tanh)?;
+        Ok(self.record(OpKind::Tanh, OpParams::None, &[], result))
     }
 
     pub fn sinh(&self) -> TensorResult<Self> {
-        self.unary_op(B::sinh)
+        let result = self.unary_op(B::sinh)?;
+        Ok(self.record(OpKind::Sinh, OpParams::None, &[], result))
     }
 
     pub fn cosh(&self) -> TensorResult<Self> {
-        self.unary_op(B::cosh)
+        let result = self.unary_op(B::cosh)?;
+        Ok(self.record(OpKind::Cosh, OpParams::None, &[], result))
     }
 
     pub fn sin(&self) -> TensorResult<Self> {
-        self.unary_op(B::sin)
+        let result = self.unary_op(B::sin)?;
+        Ok(self.record(OpKind::Sin, OpParams::None, &[], result))
     }
 
     pub fn cos(&self) -> TensorResult<Self> {
-        self.unary_op(B::cos)
+        let result = self.unary_op(B::cos)?;
+        Ok(self.record(OpKind::Cos, OpParams::None, &[], result))
     }
 
     pub fn tan(&self) -> TensorResult<Self> {
-        self.unary_op(B::tan)
+        let result = self.unary_op(B::tan)?;
+        Ok(self.record(OpKind::Tan, OpParams::None, &[], result))
     }
 
     pub fn log2(&self) -> TensorResult<Self> {
-        self.unary_op(B::log2)
+        let result = self.unary_op(B::log2)?;
+        Ok(self.record(OpKind::Log2, OpParams::None, &[], result))
     }
 
     pub fn log10(&self) -> TensorResult<Self> {
-        self.unary_op(B::log10)
+        let result = self.unary_op(B::log10)?;
+        Ok(self.record(OpKind::Log10, OpParams::None, &[], result))
     }
 
     pub fn exp2(&self) -> TensorResult<Self> {
-        self.unary_op(B::exp2)
+        let result = self.unary_op(B::exp2)?;
+        Ok(self.record(OpKind::Exp2, OpParams::None, &[], result))
     }
 
     pub fn recip(&self) -> TensorResult<Self> {
-        self.unary_op(B::recip)
+        let result = self.unary_op(B::recip)?;
+        Ok(self.record(OpKind::Recip, OpParams::None, &[], result))
     }
 
     pub fn ln_1p(&self) -> TensorResult<Self> {
-        self.unary_op(B::ln_1p)
+        let result = self.unary_op(B::ln_1p)?;
+        Ok(self.record(OpKind::Ln1p, OpParams::None, &[], result))
     }
 
     pub fn exp_m1(&self) -> TensorResult<Self> {
-        self.unary_op(B::exp_m1)
+        let result = self.unary_op(B::exp_m1)?;
+        Ok(self.record(OpKind::Expm1, OpParams::None, &[], result))
     }
 
     pub fn rsqrt(&self) -> TensorResult<Self> {
-        self.unary_op(B::rsqrt)
+        let result = self.unary_op(B::rsqrt)?;
+        Ok(self.record(OpKind::Rsqrt, OpParams::None, &[], result))
     }
 
     pub fn sigmoid(&self) -> TensorResult<Self> {
         let result = self.unary_op(B::sigmoid)?;
-        Ok(self.record_unary(result, |a| Op::Sigmoid { a }))
+        Ok(self.record(OpKind::Sigmoid, OpParams::None, &[], result))
+    }
+
+    pub fn relu(&self) -> TensorResult<Self> {
+        let result = self.unary_op(B::relu)?;
+        Ok(self.record(OpKind::Relu, OpParams::None, &[], result))
+    }
+
+    pub fn silu(&self) -> TensorResult<Self> {
+        let result = self.unary_op(B::silu)?;
+        Ok(self.record(OpKind::Silu, OpParams::None, &[], result))
+    }
+
+    pub fn leaky_relu(&self, alpha: T) -> TensorResult<Self> {
+        let storage = B::leaky_relu(&self.storage, &self.layout, alpha);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        let result = Self::from_parts(Arc::new(storage), out_layout, self.device.clone());
+        Ok(self.record(OpKind::LeakyRelu, OpParams::Scalar(alpha), &[], result))
+    }
+
+    pub fn elu(&self, alpha: T) -> TensorResult<Self> {
+        let storage = B::elu(&self.storage, &self.layout, alpha);
+        let out_layout = Layout::contiguous(self.layout.shape().clone())?;
+        let result = Self::from_parts(Arc::new(storage), out_layout, self.device.clone());
+        Ok(self.record(OpKind::Elu, OpParams::Scalar(alpha), &[], result))
+    }
+
+    /// Maximum along `axes` (unrecorded; used to stabilize `softmax`).
+    pub fn amax(&self, axes: &[usize]) -> TensorResult<Self> {
+        self.reduce_op(axes, B::amax)
+    }
+
+    /// Numerically stable softmax along `axis` (a single graph node).
+    pub fn softmax(&self, axis: usize) -> TensorResult<Self> {
+        let result = {
+            let _guard = RecordGuard::disabled();
+            let dims = self.shape().dims().to_vec();
+            let max = self.amax(&[axis])?.unsqueeze(axis)?.broadcast_to(&dims)?;
+            let e = self.sub(&max)?.exp()?;
+            let sum = e.sum(&[axis])?.unsqueeze(axis)?.broadcast_to(&dims)?;
+            &e / &sum
+        };
+        Ok(self.record(OpKind::Softmax, OpParams::Axis(axis), &[], result))
+    }
+
+    /// Numerically stable log-softmax along `axis` (a single graph node).
+    pub fn log_softmax(&self, axis: usize) -> TensorResult<Self> {
+        let result = {
+            let _guard = RecordGuard::disabled();
+            let dims = self.shape().dims().to_vec();
+            let max = self.amax(&[axis])?.unsqueeze(axis)?.broadcast_to(&dims)?;
+            let shifted = self.sub(&max)?;
+            let log_sum = shifted
+                .exp()?
+                .sum(&[axis])?
+                .ln()?
+                .unsqueeze(axis)?
+                .broadcast_to(&dims)?;
+            &shifted - &log_sum
+        };
+        Ok(self.record(OpKind::LogSoftmax, OpParams::Axis(axis), &[], result))
+    }
+
+    /// Mean squared error against `target`, averaged over all elements.
+    pub fn mse(&self, target: &Self) -> TensorResult<Self> {
+        let result = {
+            let _guard = RecordGuard::disabled();
+            let axes: Vec<usize> = (0..self.rank()).collect();
+            let diff = self.sub(target)?;
+            (&diff * &diff).mean(&axes)?
+        };
+        Ok(self.record(OpKind::Mse, OpParams::None, &[target], result))
+    }
+
+    /// Softmax cross-entropy between logits `self` and a one-hot or
+    /// probability distribution `target` (same shape, classes on the last
+    /// axis), averaged over the batch. Returns a scalar.
+    pub fn cross_entropy(&self, target: &Self) -> TensorResult<Self> {
+        let result = {
+            let _guard = RecordGuard::disabled();
+            let axis = self.rank() - 1;
+            let lsm = self.log_softmax(axis)?;
+            let summed = (&lsm * target).sum(&[axis])?;
+            let nll = -&summed;
+            let batch_axes: Vec<usize> = (0..axis).collect();
+            nll.mean(&batch_axes)?
+        };
+        Ok(self.record(OpKind::CrossEntropy, OpParams::None, &[target], result))
     }
 
     pub fn mean(&self, axes: &[usize]) -> TensorResult<Self> {
@@ -831,7 +988,7 @@ impl<T: Float, B: FloatOps<T>> Tensor<T, B> {
         let storage = B::mean(&self.storage, &self.layout, axes);
         let out_layout = Layout::contiguous(Shape::new(out_dims)?)?;
         let result = Self::from_parts(Arc::new(storage), out_layout, self.device.clone());
-        Ok(self.record_reduce(axes, result, |a, ax| Op::Mean { a, axes: ax }))
+        Ok(self.record(OpKind::Mean, OpParams::Axes(axes.to_vec()), &[], result))
     }
 }
 
@@ -899,7 +1056,7 @@ impl<B: Backend<bool>> Tensor<bool, B> {
         b: &Tensor<T, B>,
     ) -> TensorResult<Tensor<T, B>>
     where
-        B: SelectOps<T> + Backend<T>,
+        B: SelectOps<T> + Backend<T> + CastOps<bool, T>,
     {
         self.check_same_device_as(a)?;
         self.check_same_device_as(b)?;
@@ -912,11 +1069,12 @@ impl<B: Backend<bool>> Tensor<bool, B> {
 
         let storage = B::select(&self.storage, &cond_l, &a.storage, &a_l, &b.storage, &b_l);
         let out_layout = Layout::contiguous(cond_l.shape().clone())?;
-        Ok(Tensor::from_parts(
-            Arc::new(storage),
-            out_layout,
-            self.device.clone(),
-        ))
+        let result = Tensor::from_parts(Arc::new(storage), out_layout, self.device.clone());
+
+        // Gradient flows to `a` and `b` masked by `cond`; record the float mask
+        // as a constant leaf so the backward pass can read it.
+        let mask = self.cast::<T>()?;
+        Ok(a.record(OpKind::Select, OpParams::None, &[b, &mask], result))
     }
 }
 
