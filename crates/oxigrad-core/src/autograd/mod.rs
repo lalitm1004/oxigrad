@@ -48,6 +48,16 @@ pub(crate) fn recording() -> bool {
     RECORD.with(|r| r.get())
 }
 
+/// Runs `f` with recording disabled, so tensor operations inside do not trace
+/// into any computation graph.
+///
+/// This is inference mode: useful for evaluating a model (for example rendering
+/// a decision boundary) without growing its computation graph.
+pub fn no_grad<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = RecordGuard::disabled();
+    f()
+}
+
 /// The operation a node computes. Inputs and extra metadata live separately in
 /// [`Node`], so `remap` and the optimizer can treat inputs uniformly.
 #[derive(Clone)]

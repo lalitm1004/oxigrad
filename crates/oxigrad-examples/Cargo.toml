@@ -1,0 +1,11 @@
+[package]
+name = "oxigrad-examples"
+version = "0.1.0"
+edition = "2024"
+publish = false
+autoexamples = true
+
+[dependencies]
+oxigrad-core = { path = "../oxigrad-core" }
+plotters = "0.3"
+rand = "0.8"

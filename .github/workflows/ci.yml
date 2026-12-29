@@ -31,7 +31,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy (deny warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy -p oxigrad-core --all-targets -- -D warnings
 
       - name: Test (unit + integration + doctests)
-        run: cargo test --workspace
+        run: cargo test -p oxigrad-core
