@@ -10,8 +10,10 @@ use crate::dtype::traits::Float;
 use crate::tensor::{Tensor, TensorResult};
 
 mod linear;
+mod sequential;
 
 pub use linear::Linear;
+pub use sequential::{ReLU, Sequential, Sigmoid, Tanh};
 
 /// A differentiable module: a parameterized function with a forward pass and
 /// access to its trainable parameters.
