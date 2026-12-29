@@ -257,6 +257,63 @@ impl<T: Element, B: Backend<T>> Tensor<T, B> {
         self.reshape(&[self.shape().size()])
     }
 
+    /// Concatenates `self` and `other` along `axis`. All other axes must
+    /// match. This is a copy, not a view.
+    pub fn concat(&self, other: &Self, axis: usize) -> Result<Self, TensorError> {
+        self.check_same_device(other)?;
+        let ad = self.layout.shape().dims();
+        let bd = other.layout.shape().dims();
+        let rank = ad.len();
+        if rank != bd.len() || axis >= rank {
+            return Err(TensorError::ConcatShape {
+                a: ad.to_vec(),
+                b: bd.to_vec(),
+                axis,
+            });
+        }
+        for i in 0..rank {
+            if i != axis && ad[i] != bd[i] {
+                return Err(TensorError::ConcatShape {
+                    a: ad.to_vec(),
+                    b: bd.to_vec(),
+                    axis,
+                });
+            }
+        }
+
+        let a_vec = self.to_vec();
+        let b_vec = other.to_vec();
+
+        let mut out_dims = ad.to_vec();
+        out_dims[axis] = ad[axis] + bd[axis];
+        let inner: usize = out_dims[axis + 1..].iter().product();
+        let a_axis = ad[axis];
+        let out_axis = out_dims[axis];
+        let out_size: usize = out_dims.iter().product();
+
+        let mut out = Vec::with_capacity(out_size);
+        for idx in 0..out_size {
+            let inner_idx = idx % inner;
+            let axis_idx = (idx / inner) % out_axis;
+            let outer_idx = idx / (inner * out_axis);
+            let (src, src_axis_size, src_axis_idx) = if axis_idx < a_axis {
+                (&a_vec, a_axis, axis_idx)
+            } else {
+                (&b_vec, bd[axis], axis_idx - a_axis)
+            };
+            let src_idx = outer_idx * (src_axis_size * inner) + src_axis_idx * inner + inner_idx;
+            out.push(src[src_idx]);
+        }
+
+        let out_layout = Layout::contiguous(Shape::new(out_dims)?)?;
+        let result = Self::from_parts(
+            Arc::new(B::from_slice(&out, &self.device)),
+            out_layout,
+            self.device.clone(),
+        );
+        Ok(self.record(OpKind::Concat, OpParams::Axis(axis), &[other], result))
+    }
+
     /// Slices `len` elements along `axis`, starting at `start`. Pure view.
     pub fn narrow(&self, axis: usize, start: usize, len: usize) -> Result<Self, TensorError> {
         Ok(Self::from_parts(

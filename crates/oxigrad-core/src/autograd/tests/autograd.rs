@@ -654,3 +654,29 @@ fn flatten_backward() {
     let expected = Tensor::<f64, Cpu>::new(&expected, &[2, 3], ()).unwrap();
     assert_close(&x.grad().unwrap(), &expected, 1e-9);
 }
+
+#[test]
+fn concat_forward_and_backward() {
+    // 1-D forward
+    let a = Tensor::<f64, Cpu>::new(&[1.0, 2.0], &[2], ()).unwrap();
+    let b = Tensor::<f64, Cpu>::new(&[3.0, 4.0, 5.0], &[3], ()).unwrap();
+    let c = a.concat(&b, 0).unwrap();
+    assert_eq!(c.to_vec(), vec![1.0, 2.0, 3.0, 4.0, 5.0]);
+    assert_eq!(c.shape().dims(), vec![5]);
+
+    // 2-D backward along axis 1
+    let a = Tensor::<f64, Cpu>::new(&[1.0, 2.0, 3.0, 4.0], &[2, 2], ())
+        .unwrap()
+        .requires_grad(true);
+    let b = Tensor::<f64, Cpu>::new(&[5.0, 6.0], &[2, 1], ())
+        .unwrap()
+        .requires_grad(true);
+    a.concat(&b, 1)
+        .unwrap()
+        .sum(&[0, 1])
+        .unwrap()
+        .backward()
+        .unwrap();
+    assert_eq!(a.grad().unwrap().to_vec(), vec![1.0; 4]);
+    assert_eq!(b.grad().unwrap().to_vec(), vec![1.0; 2]);
+}

@@ -106,6 +106,7 @@ pub(crate) enum OpKind {
     Squeeze,
     Unsqueeze,
     Permute,
+    Concat,
 }
 
 /// Extra metadata for parameterized ops, carrying the scalar `T` values an op
@@ -649,6 +650,15 @@ fn backward_op<T: Float, B: FloatOps<T> + OrdOps<T> + CastOps<bool, T>>(
                 inv[ax] = i;
             }
             accumulate(data, inputs[0], g.permute(&inv).unwrap());
+        }
+        OpKind::Concat => {
+            let OpParams::Axis(axis) = params else {
+                unreachable!("Concat requires Axis params");
+            };
+            let a_len = data.nodes[inputs[0]].value.shape().dims()[axis];
+            let b_len = data.nodes[inputs[1]].value.shape().dims()[axis];
+            accumulate(data, inputs[0], g.narrow(axis, 0, a_len).unwrap());
+            accumulate(data, inputs[1], g.narrow(axis, a_len, b_len).unwrap());
         }
         OpKind::Reshape | OpKind::Squeeze | OpKind::Unsqueeze => {
             let target = data.nodes[inputs[0]].value.shape().dims().to_vec();
