@@ -2,7 +2,7 @@
 
 use crate::{
     backend::{
-        cpu::Cpu,
+        cpu::{Cpu, CpuSequential},
         traits::{
             Backend, CastOps, EqOps, FloatOps, FloatPredicateOps, IntegerOps, NumericOps, OrdOps,
             SelectOps, SignedOps,
@@ -380,6 +380,59 @@ fn select() {
     assert_eq!(
         <Cpu as SelectOps<i32>>::select(&cond, &cond_l, &a, &al, &b, &bl),
         vec![1, 20, 3]
+    );
+}
+
+// --- Sequential vs parallel backend --------------------------------------
+
+#[test]
+fn sequential_matches_parallel() {
+    let (a, al) = from_slice(&[2, 3], &[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    let (b, bl) = from_slice(&[2, 3], &[6.0, 5.0, 4.0, 3.0, 2.0, 1.0]);
+    let (t, tl) = from_slice(&[3, 2], &[7.0, 8.0, 9.0, 10.0, 11.0, 12.0]);
+    let cl = Layout::contiguous(Shape::new([2, 3]).unwrap()).unwrap();
+
+    assert_eq!(
+        <CpuSequential as NumericOps<f32>>::add(&a, &al, &b, &bl),
+        Cpu::add(&a, &al, &b, &bl)
+    );
+    assert_eq!(
+        <CpuSequential as NumericOps<f32>>::sum(&a, &al, &[1]),
+        Cpu::sum(&a, &al, &[1])
+    );
+    assert_eq!(
+        <CpuSequential as NumericOps<f32>>::matmul(&a, &al, &t, &tl),
+        Cpu::matmul(&a, &al, &t, &tl)
+    );
+    assert_eq!(
+        <CpuSequential as FloatOps<f32>>::mean(&a, &al, &[0, 1]),
+        Cpu::mean(&a, &al, &[0, 1])
+    );
+    assert_eq!(
+        <CpuSequential as FloatOps<f32>>::tanh(&a, &al),
+        Cpu::tanh(&a, &al)
+    );
+    assert_eq!(
+        <CpuSequential as SignedOps<f32>>::abs(&a, &al),
+        Cpu::abs(&a, &al)
+    );
+    assert_eq!(
+        <CpuSequential as SelectOps<f32>>::select(
+            &Cpu::from_slice(&[true, false, true, false, true, false], &()),
+            &cl,
+            &a,
+            &al,
+            &b,
+            &bl
+        ),
+        Cpu::select(
+            &Cpu::from_slice(&[true, false, true, false, true, false], &()),
+            &cl,
+            &a,
+            &al,
+            &b,
+            &bl
+        )
     );
 }
 
