@@ -1,0 +1,141 @@
+//! Tests for reverse-mode autograd, using finite-difference gradient checks.
+
+use crate::autograd::Graph;
+use crate::backend::cpu::Cpu;
+use crate::tensor::Tensor;
+
+/// Central-difference gradient of `f` with respect to `x`.
+fn numerical_grad(
+    f: impl Fn(Tensor<f64, Cpu>) -> f64,
+    x_data: &[f64],
+    dims: &[usize],
+) -> Tensor<f64, Cpu> {
+    let eps = 1e-6;
+    let mut grads = vec![0.0; x_data.len()];
+    for i in 0..x_data.len() {
+        let mut xp = x_data.to_vec();
+        xp[i] += eps;
+        let mut xm = x_data.to_vec();
+        xm[i] -= eps;
+        let fp = f(Tensor::new(&xp, dims, ()).unwrap());
+        let fm = f(Tensor::new(&xm, dims, ()).unwrap());
+        grads[i] = (fp - fm) / (2.0 * eps);
+    }
+    Tensor::new(&grads, dims, ()).unwrap()
+}
+
+fn assert_close(a: &Tensor<f64, Cpu>, b: &Tensor<f64, Cpu>, tol: f64) {
+    let av = a.to_vec();
+    let bv = b.to_vec();
+    assert_eq!(av.len(), bv.len());
+    for (x, y) in av.iter().zip(&bv) {
+        assert!((x - y).abs() < tol, "{x} != {y}");
+    }
+}
+
+#[test]
+fn mul_backward() {
+    let g = Graph::<f64, Cpu>::new();
+    let x = g.leaf(&[1.0, 2.0, 3.0], &[3], ()).unwrap();
+    let w = g.leaf(&[0.5, -1.0, 2.0], &[3], ()).unwrap();
+    let loss = x.mul(&w).unwrap().sum(&[0]).unwrap();
+    loss.backward().unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![0.5, -1.0, 2.0]);
+    assert_eq!(w.grad().unwrap().to_vec(), vec![1.0, 2.0, 3.0]);
+}
+
+#[test]
+fn mean_backward() {
+    let g = Graph::<f64, Cpu>::new();
+    let x = g.leaf(&[1.0, 2.0, 3.0, 4.0], &[2, 2], ()).unwrap();
+    let loss = x.mean(&[0, 1]).unwrap();
+    loss.backward().unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![0.25; 4]);
+}
+
+#[test]
+fn broadcast_backward() {
+    let g = Graph::<f64, Cpu>::new();
+    let x = g
+        .leaf(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3], ())
+        .unwrap();
+    let b = g.leaf(&[10.0, 20.0, 30.0], &[3], ()).unwrap();
+    let loss = x.add(&b).unwrap().sum(&[0, 1]).unwrap();
+    loss.backward().unwrap();
+    // d/db of the sum is the batch size along the broadcast axis.
+    assert_eq!(b.grad().unwrap().to_vec(), vec![2.0, 2.0, 2.0]);
+}
+
+#[test]
+fn relu_backward() {
+    let x_data = [-1.0, 0.0, 2.0, 3.0];
+    let g = Graph::<f64, Cpu>::new();
+    let x = g.leaf(&x_data, &[4], ()).unwrap();
+    let zeros = Tensor::new(&[0.0; 4], &[4], ()).unwrap();
+    let loss = x.max(&zeros).unwrap().sum(&[0]).unwrap();
+    loss.backward().unwrap();
+    assert_eq!(x.grad().unwrap().to_vec(), vec![0.0, 0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn sigmoid_backward_numerical() {
+    let x_data = [0.5, -1.0, 2.0];
+    let g = Graph::<f64, Cpu>::new();
+    let x = g.leaf(&x_data, &[3], ()).unwrap();
+    let loss = x.sigmoid().unwrap().sum(&[0]).unwrap();
+    loss.backward().unwrap();
+
+    let f = |x: Tensor<f64, Cpu>| x.sigmoid().unwrap().sum(&[0]).unwrap().item().unwrap();
+    assert_close(&x.grad().unwrap(), &numerical_grad(f, &x_data, &[3]), 1e-6);
+}
+
+#[test]
+fn matmul_backward_numerical() {
+    let x_data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let w = Tensor::new(&[0.5, -1.0, 2.0, 0.0, 1.0, -0.5], &[3, 2], ()).unwrap();
+
+    let g = Graph::<f64, Cpu>::new();
+    let x = g.leaf(&x_data, &[2, 3], ()).unwrap();
+    let loss = x.matmul(&w).unwrap().sum(&[0, 1]).unwrap();
+    loss.backward().unwrap();
+
+    let f = |x: Tensor<f64, Cpu>| x.matmul(&w).unwrap().sum(&[0, 1]).unwrap().item().unwrap();
+    assert_close(
+        &x.grad().unwrap(),
+        &numerical_grad(f, &x_data, &[2, 3]),
+        1e-6,
+    );
+}
+
+#[test]
+fn mlp_backward_numerical() {
+    // y = sigmoid(relu(x @ w1 + b1) @ w2 + b2), loss = sum(y)
+    let x_data = [1.0, -2.0, 0.5];
+    let w1 = Tensor::new(&[0.5, -0.3, 0.8, 0.1, 0.4, -0.2], &[3, 2], ()).unwrap();
+    let b1 = Tensor::new(&[0.1, -0.1], &[2], ()).unwrap();
+    let w2 = Tensor::new(&[0.7, -0.6], &[2, 1], ()).unwrap();
+    let b2 = Tensor::new(&[0.2], &[1], ()).unwrap();
+
+    let forward = |x: Tensor<f64, Cpu>| -> f64 {
+        let zeros = Tensor::new(&[0.0, 0.0], &[2], ()).unwrap();
+        let h = x.matmul(&w1).unwrap().add(&b1).unwrap();
+        let h = h.max(&zeros).unwrap();
+        let y = h.matmul(&w2).unwrap().add(&b2).unwrap();
+        y.sigmoid().unwrap().sum(&[0, 1]).unwrap().item().unwrap()
+    };
+
+    let g = Graph::<f64, Cpu>::new();
+    let x = g.leaf(&x_data, &[1, 3], ()).unwrap();
+    let zeros = Tensor::new(&[0.0, 0.0], &[2], ()).unwrap();
+    let h = x.matmul(&w1).unwrap().add(&b1).unwrap();
+    let h = h.max(&zeros).unwrap();
+    let y = h.matmul(&w2).unwrap().add(&b2).unwrap();
+    let loss = y.sigmoid().unwrap().sum(&[0, 1]).unwrap();
+    loss.backward().unwrap();
+
+    assert_close(
+        &x.grad().unwrap(),
+        &numerical_grad(forward, &x_data, &[1, 3]),
+        1e-5,
+    );
+}

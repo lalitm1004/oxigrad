@@ -38,6 +38,10 @@ pub enum TensorError {
     /// The batch dimensions of a matmul did not agree.
     #[error("matmul batch dimensions differ: {a:?} vs {b:?}")]
     MatmulBatch { a: Vec<usize>, b: Vec<usize> },
+
+    /// An autograd operation was requested on an untracked tensor.
+    #[error("tensor is not tracked by an autograd graph")]
+    NotTracked,
 }
 
 /// Convenience alias for [`Result`]s carrying a [`TensorError`].

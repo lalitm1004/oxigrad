@@ -11,11 +11,14 @@
 //!   that runs them, plus the parallel [`backend::cpu::Cpu`] reference backend.
 //! - [`tensor`]: the [`tensor::Tensor`] type that ties a layout to a backend
 //!   buffer.
+//! - [`autograd`]: reverse-mode differentiation via a computation
+//!   [`autograd::Graph`].
 
 // `Cast::cast` collides with a method name that may be added to std in the
 // future; the name is intentional, so opt out of the forward-compat lint.
 #![allow(unstable_name_collisions)]
 
+pub mod autograd;
 pub mod backend;
 pub mod dtype;
 pub mod layout;
