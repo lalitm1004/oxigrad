@@ -581,6 +581,31 @@ fn get_func(stream: &CudaStream, name: &'static str) -> CudaFunction {
     f
 }
 
+/// A single cached non-blocking stream per device, used for all allocations and
+/// launches.
+///
+/// We deliberately avoid the legacy default (NULL) stream: `cuMemFreeAsync` on
+/// the NULL stream does not return freed blocks to the memory pool, so every
+/// temporary buffer would leak until the device runs out of memory. A
+/// non-blocking stream lets the async allocator reclaim freed blocks lazily.
+fn stream(ctx: &Arc<CudaContext>) -> Arc<CudaStream> {
+    static STREAMS: OnceLock<Mutex<HashMap<usize, Arc<CudaStream>>>> = OnceLock::new();
+    let key = Arc::as_ptr(ctx) as usize;
+    let mut guard = STREAMS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    guard
+        .entry(key)
+        .or_insert_with(|| ctx.new_stream().expect("failed to create stream"))
+        .clone()
+}
+
+fn blas_caches() -> &'static Mutex<HashMap<usize, CudaBlas>> {
+    static CACHE: OnceLock<Mutex<HashMap<usize, CudaBlas>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 // --- primitives -----------------------------------------------------------
 
 /// Gathers a (possibly non-contiguous) view into a fresh contiguous buffer.
@@ -608,11 +633,12 @@ where
             .launch(LaunchConfig::for_num_elems(n as u32))
     }
     .expect("launch gather");
+    // The host `offsets` buffer is borrowed by the async copy above; wait for it
+    // to finish before it goes out of scope.
+    stream.synchronize().expect("synchronize");
     out
 }
 
-/// Returns `(owned, contiguous)` where `contiguous` borrows either `inp`
-/// (when already contiguous) or the freshly-gathered `owned` buffer.
 fn unary_kernel<T>(
     inp: &CudaSlice<T>,
     layout: &Layout,
@@ -1068,7 +1094,6 @@ where
         return out;
     }
 
-    let blas = CudaBlas::new(stream.clone()).expect("cublas");
     let cfg = GemmConfig {
         transa: cublasOperation_t::CUBLAS_OP_N,
         transb: cublasOperation_t::CUBLAS_OP_N,
@@ -1082,19 +1107,26 @@ where
         ldc: n,
     };
 
-    unsafe {
-        if batch == 1 {
-            blas.gemm(cfg, b_in, a_in, &mut out).expect("gemm");
-        } else {
-            let batched = StridedBatchedConfig {
-                gemm: cfg,
-                batch_size: batch,
-                stride_a: (k * n) as i64,
-                stride_b: (m * k) as i64,
-                stride_c: (m * n) as i64,
-            };
-            blas.gemm_strided_batched(batched, b_in, a_in, &mut out)
-                .expect("gemm batched");
+    {
+        let key = Arc::as_ptr(stream.context()) as usize;
+        let mut guard = blas_caches().lock().unwrap();
+        let blas = guard
+            .entry(key)
+            .or_insert_with(|| CudaBlas::new(stream.clone()).expect("cublas"));
+        unsafe {
+            if batch == 1 {
+                blas.gemm(cfg, b_in, a_in, &mut out).expect("gemm");
+            } else {
+                let batched = StridedBatchedConfig {
+                    gemm: cfg,
+                    batch_size: batch,
+                    stride_a: (k * n) as i64,
+                    stride_b: (m * k) as i64,
+                    stride_c: (m * n) as i64,
+                };
+                blas.gemm_strided_batched(batched, b_in, a_in, &mut out)
+                    .expect("gemm batched");
+            }
         }
     }
 
@@ -1111,7 +1143,10 @@ macro_rules! impl_backend {
             type Storage = CudaSlice<$t>;
 
             fn from_slice(data: &[$t], device: &Self::Device) -> <Self as Backend<$t>>::Storage {
-                device.default_stream().clone_htod(data).expect("htod")
+                let s = stream(device);
+                let out = s.clone_htod(data).expect("htod");
+                s.synchronize().expect("synchronize");
+                out
             }
 
             fn full(
@@ -1119,8 +1154,11 @@ macro_rules! impl_backend {
                 len: usize,
                 device: &Self::Device,
             ) -> <Self as Backend<$t>>::Storage {
+                let s = stream(device);
                 let host = vec![value; len];
-                device.default_stream().clone_htod(&host).expect("htod")
+                let out = s.clone_htod(&host).expect("htod");
+                s.synchronize().expect("synchronize");
+                out
             }
 
             fn to_vec(storage: &<Self as Backend<$t>>::Storage) -> Vec<$t> {
