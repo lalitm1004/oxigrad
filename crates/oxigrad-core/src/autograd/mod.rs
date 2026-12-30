@@ -9,7 +9,7 @@
 //! not re-record into the graph.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use crate::backend::{Backend, CastOps, FloatOps, OrdOps};
 use crate::dtype::traits::{Element, Float};
@@ -160,7 +160,7 @@ struct Node<T: Element, B: Backend<T>> {
     inputs: Vec<NodeId>,
     value: Tensor<T, B>,
     grad: Option<Tensor<T, B>>,
-    track: Rc<NodeRef<T, B>>,
+    track: Weak<NodeRef<T, B>>,
 }
 
 /// The shared, mutable graph data.
@@ -238,7 +238,11 @@ impl<T: Element, B: Backend<T>> Graph<T, B> {
             inputs,
             value,
             grad: None,
-            track: track.clone(),
+            // `track` is held weakly here: the `NodeRef` is kept alive by the
+            // tensors that reference it, while the graph owns the nodes. A strong
+            // back-reference would form a cycle (graph -> node -> ref -> graph)
+            // that `Rc` never collects, leaking every recorded tensor.
+            track: Rc::downgrade(&track),
         });
         (id, track)
     }
@@ -265,8 +269,10 @@ impl<T: Element, B: Backend<T>> Graph<T, B> {
         let offset = target.nodes.len();
         for (i, mut node) in moved.drain(..).enumerate() {
             remap(&mut node.inputs, offset);
-            node.track.id.set(offset + i);
-            node.track.graph.replace(Graph::clone(self));
+            if let Some(track) = node.track.upgrade() {
+                track.id.set(offset + i);
+                track.graph.replace(Graph::clone(self));
+            }
             target.nodes.push(node);
         }
     }
