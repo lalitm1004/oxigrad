@@ -16,9 +16,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use cudarc::cublas::sys::cublasOperation_t;
 use cudarc::cublas::{CudaBlas, Gemm, GemmConfig, StridedBatchedConfig};
+pub use cudarc::driver::CudaContext;
+
 use cudarc::driver::{
-    CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, DeviceRepr, LaunchConfig,
-    PushKernelArg, ValidAsZeroBits,
+    CudaFunction, CudaModule, CudaSlice, CudaStream, DeviceRepr, LaunchConfig, PushKernelArg,
+    ValidAsZeroBits,
 };
 use cudarc::nvrtc::{Ptx, compile_ptx};
 
@@ -114,6 +116,17 @@ impl CudaFloat for f64 {}
 /// process-wide kernel cache.
 #[derive(Debug)]
 pub struct Cuda;
+
+impl Cuda {
+    /// Opens the default CUDA device (ordinal 0).
+    ///
+    /// Returns an error if no CUDA device is available or the driver cannot be
+    /// initialized. Pass the returned [`CudaContext`] (or a clone of it) as the
+    /// device when constructing tensors and modules.
+    pub fn device() -> Result<Arc<CudaContext>, cudarc::driver::DriverError> {
+        CudaContext::new(0)
+    }
+}
 
 impl BackendDevice for Cuda {
     type Device = Arc<CudaContext>;
