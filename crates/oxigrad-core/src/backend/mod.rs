@@ -10,6 +10,7 @@
 //! type.
 
 pub mod cpu;
+pub mod cuda;
 pub mod traits;
 
 pub use traits::{
