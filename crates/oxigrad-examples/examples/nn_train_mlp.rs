@@ -7,7 +7,7 @@
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-use oxigrad_core::backend::cpu::Cpu;
+use oxigrad_core::backend::cpu::CpuParallel;
 use oxigrad_core::nn::{Linear, Module, Sequential, Tanh};
 use oxigrad_core::optim::Sgd;
 use oxigrad_core::tensor::Tensor;
@@ -16,11 +16,11 @@ fn main() {
     // Dataset: fit y = x^2 on points in [-1, 1].
     let xs = [-1.0, -0.5, 0.0, 0.5, 1.0];
     let ys: Vec<f64> = xs.iter().map(|&x| x * x).collect();
-    let xs_t = Tensor::<f64, Cpu>::new(&xs, &[5, 1], ()).unwrap();
-    let ys_t = Tensor::<f64, Cpu>::new(&ys, &[5, 1], ()).unwrap();
+    let xs_t = Tensor::<f64, CpuParallel>::new(&xs, &[5, 1], ()).unwrap();
+    let ys_t = Tensor::<f64, CpuParallel>::new(&ys, &[5, 1], ()).unwrap();
 
     let mut rng = StdRng::seed_from_u64(0);
-    let mut model = Sequential::<f64, Cpu>::new()
+    let mut model = Sequential::<f64, CpuParallel>::new()
         .push(Linear::new(1, 8, (), &mut rng).unwrap())
         .push(Tanh)
         .push(Linear::new(8, 1, (), &mut rng).unwrap());
